@@ -53,17 +53,9 @@ SC4MP_SERVERS = get_server_list()
 SC4MP_GITHUB_REPO = "sc4multiplayer/sc4mp-server"
 
 SC4MP_URL = "www.sc4mp.org"
-SC4MP_CONTRIBUTORS_URL = f"https://github.com/{SC4MP_GITHUB_REPO}/contributors/"
-SC4MP_ISSUES_URL = f"https://github.com/{SC4MP_GITHUB_REPO}/issues/"
-SC4MP_RELEASES_URL = f"https://github.com/{SC4MP_GITHUB_REPO}/releases/"
-
-SC4MP_AUTHOR_NAME = "SimCity 4 Multiplayer Project"
-SC4MP_WEBSITE_NAME = "www.sc4mp.org"
-SC4MP_LICENSE_NAME = "MIT-0"
 
 SC4MP_CONFIG_PATH = None
 SC4MP_LOG_PATH = "sc4mpserver.log" #-" + datetime.now().strftime("%Y%m%d%H%M%S") + ".log"
-SC4MP_README_PATH = "readme.html"
 SC4MP_RESOURCES_PATH = "resources"
 
 SC4MP_TITLE = format_title("SC4MP Server", version=SC4MP_VERSION)
@@ -821,7 +813,6 @@ def receive_file(c, filename, filesize):
 				raise ServerException("Connection closed by client.")
 			f.write(bytes_read)
 			filesize_read += len(bytes_read)
-			#print('Downloading "' + filename + '" (' + str(filesize_read) + " / " + str(filesize) + " bytes)...", int(filesize_read), int(filesize)) #os.path.basename(os.path.normpath(filename))
 
 
 def sleep_while_running(seconds):
@@ -834,25 +825,6 @@ def sleep_while_running(seconds):
 
 def report(message, obj=None, msg_type="INFO", ): #TODO do this in the logger to make sure output prints correctly
 	
-	'''color = '\033[94m '
-	output = datetime.now().strftime("[%H:%M:%S] [SC4MP")
-	obj = None
-	for item in inspect.stack():
-		if (obj != None):
-			break
-		try:
-			obj = item[0].f_locals["self"]
-		except Exception:
-			pass
-	if (obj != None):
-		output += "/" + obj.__class__.__name__
-		color = '\033[0m '
-	output+= "] [" + msg_type + "] " + message
-	if (msg_type=="WARNING"):
-		color = '\033[93m '
-	elif (msg_type == "ERROR" or msg_type == "FATAL"):
-		color = '\033[91m '
-	print(color + output)'''
 	print("[" + msg_type + "] " + message)
 
 
@@ -917,12 +889,6 @@ def show_error(e, no_ui=False):
 
 	print("[ERROR] " + message + "\n\n" + traceback.format_exc())
 
-	'''if (not no_ui):
-		if (sc4mp_ui != None):
-			if (sc4mp_ui == True):
-				tk.Tk().withdraw()
-			messagebox.showerror(SC4MP_TITLE, message)'''
-
 
 def fatal_error(e):
 	
@@ -934,11 +900,6 @@ def fatal_error(e):
 		message = str(e)
 
 	print("[FATAL] " + message + "\n\n" + traceback.format_exc())
-
-	'''if (sc4mp_ui != None):
-		if (sc4mp_ui == True):
-			tk.Tk().withdraw()
-		messagebox.showerror(SC4MP_TITLE, message)'''
 
 	global sc4mp_server_running
 	sc4mp_server_running = False
@@ -1335,46 +1296,6 @@ class Server(th.Thread):
 			sc4mp_system_tray_icon_manager.status("Preparing", "Running in the background. Click on the system tray icon to manage your sever.")
 		else:
 			sc4mp_system_tray_icon_manager = None
-
-		'''global SC4MP_HOST
-		global SC4MP_PORT
-		global SC4MP_SERVER_ID
-		global SC4MP_SERVER_NAME
-		global SC4MP_SERVER_DESCRIPTION
-
-		report("Loading config...")
-
-		config_path = os.path.join(sc4mp_server_path, "serverconfig.ini")
-
-		try:
-
-			config = configparser.RawConfigParser()
-			config.read(config_path)
-
-			SC4MP_HOST = config.get('server', "host")
-			SC4MP_PORT = int(config.get('server', 'port'))
-			SC4MP_SERVER_ID = config.get('server', "server_id")
-			SC4MP_SERVER_NAME = config.get('server', "server_name")
-			SC4MP_SERVER_DESCRIPTION = config.get('server', "server_description")
-
-		except Exception:
-
-			config.remove_section('server')
-			config.add_section('server')
-			config.set('server', 'host', default_host)
-			config.set('server', 'port', default_port)
-			config.set('server', 'server_id', default_server_id)
-			config.set('server', 'server_name', default_server_name)
-			config.set('server', 'server_description', default_server_description)
-			
-			with open(config_path, 'wt') as config_file:
-				config.write(config_file)
-
-			SC4MP_HOST = default_host
-			SC4MP_PORT = default_port
-			SC4MP_SERVER_ID = default_server_id
-			SC4MP_SERVER_NAME = default_server_name
-			SC4MP_SERVER_DESCRIPTION = default_server_description'''
 
 
 	def check_updates(self, periodic=False) -> bool:
@@ -2650,8 +2571,6 @@ class FileTablesManager(th.Thread):
 		self.checksums[kind] = checksums
 		self.filetables[rootpath] = filetable
 
-		#print(self.filetables[path])
-
 		print("- done.")
 
 
@@ -3748,14 +3667,6 @@ class SystemTrayIconManager(th.Thread):
 		Item = pystray.MenuItem
 		Icon = pystray.Icon
 
-		# details = []
-		# for section in sc4mp_config.data.keys():
-		# 	details += [Item(section, None, enabled=False)]
-		# 	for key, value in sc4mp_config.data[section].items():
-		# 		details += [Item(f"{key}: {value}", None, enabled=False)]
-		# 	details += [Item("", None, enabled=False)]
-		# details.pop(-1)
-
 		self.server_name = sc4mp_config['INFO']['server_name']
 
 		address = "localhost"
@@ -3763,8 +3674,6 @@ class SystemTrayIconManager(th.Thread):
 			public_address = get_public_ip_address(timeout=5)
 			if public_address:
 				address = public_address
-
-		port = sc4mp_config["NETWORK"]['port']
 
 		if address == "localhost":
 			connect = Item("Connect", lambda: self.connect("localhost"))
