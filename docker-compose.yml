@@ -4,10 +4,17 @@ services:
     ports:
       - "7240:7240"
     volumes:
+      # Create ./data before the first start; the server runs as user ID 1000 and must be able to write to it
       - ./data:/data
+    # Or run the server as your own user (`id -u` and `id -g`)
+    # user: "1000:1000"
     environment:
       # Any config option can be set with SC4MP_<SECTION>_<OPTION>
       SC4MP_INFO_SERVER_NAME: "My SC4MP Server"
-      # SC4MP_SECURITY_PASSWORD_ENABLED: "True"
+      # SC4MP_NETWORK_DISCOVERABLE: "false"
+      # SC4MP_SECURITY_PASSWORD_ENABLED: "true"
       # SC4MP_SECURITY_PASSWORD: "change-me"
+      # TZ: "America/New_York"
+    # Time the server gets to finish its requests when stopped
+    stop_grace_period: 1m
     restart: unless-stopped

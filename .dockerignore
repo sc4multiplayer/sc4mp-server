@@ -12,3 +12,12 @@ __pycache__
 /logs
 /_SC4MP*
 /_Server*
+/data
+.env
+/.local
+/_DMR
+/core/dummy
+/dbpf
+*.log
+*.bak
+*.sc4
