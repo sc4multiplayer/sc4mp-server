@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import configparser
 import ctypes
 import hashlib
 import inspect
@@ -875,6 +876,15 @@ def update_config_constants(config):
 def apply_config_environment_variables(config):
 	"""Overrides config values with `SC4MP_<SECTION>_<OPTION>` environment variables (e.g. `SC4MP_NETWORK_PORT=7240`). Overrides are not written to the config file."""
 
+	# The type of each option comes from its default, since a value in the config file can be `None`
+	item_types = {}
+	for section_name, section_items in config.DEFAULTS:
+		for item_name, item_value in section_items:
+			item_types[(section_name, item_name)] = type(item_value)
+
+	# On/off options accept true/false, yes/no, on/off and 1/0, in any case
+	boolean_states = configparser.RawConfigParser.BOOLEAN_STATES
+
 	for section_name, section in config.data.items():
 		for item_name, item_value in section.items():
 
@@ -884,15 +894,17 @@ def apply_config_environment_variables(config):
 			if value is None:
 				continue
 
+			item_type = item_types[(section_name, item_name)]
+
 			try:
-				if value in ("true", "True", "TRUE"):
-					value = True
-				elif value in ("false", "False", "FALSE"):
-					value = False
-				elif value in ("none", "None", "NONE"):
+				if value in ("none", "None", "NONE"):
 					value = None
-				elif item_value is not None:
-					value = type(item_value)(value)
+				elif item_type is bool:
+					if value.lower() not in boolean_states:
+						raise ValueError(f"Expected true or false, but got {value!r}.")
+					value = boolean_states[value.lower()]
+				else:
+					value = item_type(value)
 			except Exception as e:
 				show_error(f"Invalid value for environment variable `{variable_name}`. Using the config file value instead.\n\n{e}")
 				continue
