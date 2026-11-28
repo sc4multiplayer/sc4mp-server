@@ -2397,12 +2397,17 @@ class RegionsManager(th.Thread):
 								if save_id not in self.outputs:
 
 									# Give the neighbours' savegames this city's deals with them (eg. selling power) and their end of its connections, like SC4 does
+									# If that fails, the push is stored as it is, and the neighbours that weren't synced yet aren't
 									synced_neighbors = []
-									kept_deals = False
+									kept_savegame = None
 									try:
-										savegame, synced_neighbors, kept_deals = self.sync_neighbors(save_id, region, data, coords, savegame, base_hashcode)
+										kept_savegame, synced_neighbors = self.sync_neighbors(save_id, region, data, coords, savegame, base_hashcode)
 									except Exception as e:
-										show_error(f"Unable to sync the neighbours of \"{savegameCityName}\".\n\n{e}")
+										print(f"[WARNING] Unable to sync the neighbours of \"{savegameCityName}\": {e!r}")
+									kept_deals = kept_savegame is not None
+									if kept_deals:
+										savegame.close()
+										savegame = kept_savegame
 									filename = savegame.filename
 
 									# Delete previous save file if it exists
@@ -2579,49 +2584,61 @@ class RegionsManager(th.Thread):
 		return os.path.getmtime(os.path.join(sc4mp_server_path, "Regions"))
 
 
+	# The connection types that are networks SC4 builds at the border (rail, road, highway, power line, pipe, subway, light rail, avenue, street, monorail, ground highway), not ferries
+	NETWORK_CONNECTION_TYPES = (1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12)
+	MAX_SYNCED_CONNECTIONS = 16	# connections made or removed along one border in one push. More isn't something a mayor builds between saves, so none are synced
+	MAX_SYNCED_DEALS = 6	# deals between two cities: one of each type (buying and selling power, water and garbage)
+
+
 	def sync_neighbors(self, save_id, region, data, coords, savegame, base_hashcode):
-		"""When SC4 saves a city, it also rewrites the neighbours' savegames: their deals with the saved city (eg. buying its power), and the connections (eg. a power line) made or removed at their border, which SC4 builds or removes on their side when they're next loaded. Only the saved city is pushed, so on the server a deal cancelled in one city would come back from the other's savegame, and a neighbour would never get its end of a connection. So the server makes the same changes to the neighbours' savegames, worked out from the pushed savegame only.
+		"""When SC4 saves a city, it also rewrites the neighbours' savegames: their deals with the saved city (eg. buying its power), and the connections (eg. a power line) made or removed at their border, which SC4 builds or removes on their side when they're next loaded. Only the saved city is pushed, so on the server a deal cancelled in one city would come back from the other's savegame, and a neighbour would never get its end of a connection. So the server makes the same changes to the neighbours' savegames, worked out from the pushed savegame, and only for the cities along its edges.
 
-		What the server changed this way in the pushed city since its mayor loaded it (eg. a neighbour cancelled a deal while they played) isn't in the push, so that's kept as it is on the server, also in the pushed savegame. The launcher sends the md5 of the savegame the game loaded (`base_hashcode`), and if it isn't the server's savegame, or isn't known, the push started from an older one.
+		A mayor may have had their city open while a neighbour changed the deals with it on the server, so their push doesn't have the change. The launcher sends the md5 of the savegame the game loaded (`base_hashcode`):
+		- the server's savegame: the push has what the mayor saw, so its deals are synced
+		- another one: the deals the server changed since (`synced_deals`) are kept as they are on the server, also in the pushed savegame, and so are the connection changes still waiting for the city there
+		- none (older launchers, or the game monitor didn't see the city load): the same, except that a push with deals with that neighbour is synced, since the mayor made or kept them
 
-		Returns the savegame to store (`savegame`, or a copy with what was kept), the coordinates of the neighbours whose savegames were changed, and whether anything was kept."""
+		Returns a copy of the savegame with what was kept (`None` if nothing was), and the coordinates of the neighbours whose savegames were changed. The neighbours are changed one by one, and one that can't be is skipped."""
 
 		entry = data[coords]
 
 		region_view = savegame.read_region_view()
 		if region_view is None:
-			report(f"- unable to read the region view of {coords}, so its neighbours aren't synced", self)
-			return savegame, [], False	# eg. a savegame of another version of SC4
+			print(f"[WARNING] Unable to read the region view of {coords}, so its neighbours aren't synced.")
+			return None, []	# eg. a savegame of another version of SC4
 		tile = region_view["tile"]
 		size = region_view["size"][0]
 
-		# The cities of the region, to find the city a tile is in
-		cities = []
+		# The cities of the region, by the tiles they're on, to find the city a tile is in
+		city_tiles = {}
 		for city_coords, city_entry in data.items():
 			try:
 				x, y = [int(value) for value in city_coords.split("_")]
 			except ValueError:
 				continue
-			if city_coords != coords and city_entry and city_entry.get("filename") and city_entry.get("size"):
-				cities.append((city_coords, x, y, city_entry["size"]))
-		cities.append((coords, tile[0], tile[1], size))
-
-		def get_city_coords(x, y):
-			"""The coordinates of the city a tile is in."""
-			for city_coords, city_x, city_y, city_size in cities:
-				if city_x <= x < city_x + city_size and city_y <= y < city_y + city_size:
-					return city_coords
-			return None
+			if city_coords != coords and city_entry and city_entry.get("filename") and isinstance(city_entry.get("size"), int) and 0 < city_entry["size"] <= 4:
+				for tile_x in range(x, x + city_entry["size"]):
+					for tile_y in range(y, y + city_entry["size"]):
+						city_tiles[(tile_x, tile_y)] = city_coords
+		for tile_x in range(tile[0], tile[0] + size):
+			for tile_y in range(tile[1], tile[1] + size):
+				city_tiles[(tile_x, tile_y)] = coords
 
 		def get_deal_coords(deal):
-			"""The coordinates of the other city of one of this city's deals, or `None` if it isn't a deal between this city and another."""
-			deal_cities = [get_city_coords(tile_x, tile_y) for tile_x, tile_y in SC4Savegame.get_neighbor_deal_tiles(deal)]
+			"""The coordinates of the other city of one of this city's deals, or `None` if it isn't a deal of a known type between this city and another."""
+			if struct.unpack_from("<I", deal, 2)[0] not in range(0x4773ffe0, 0x4773ffe6):
+				return None
+			deal_cities = [city_tiles.get(deal_tile) for deal_tile in SC4Savegame.get_neighbor_deal_tiles(deal)]
 			if coords not in deal_cities:
 				return None
 			for deal_coords in deal_cities:
 				if deal_coords != coords:
 					return deal_coords
 			return None
+
+		def get_deals(deals, neighbor_coords):
+			"""This city's deals with a neighbour."""
+			return [deal for deal in deals[0] + deals[1] if get_deal_coords(deal) == neighbor_coords]
 
 		def get_neighbor_cell(connection, neighbor_x, neighbor_y, neighbor_size):
 			"""The cell of the neighbour's end of one of this city's connections (`x` and `z` are the cell just outside this city's edge, so the neighbour's is the one just inside it, seen from the neighbour), or `None` if the connection doesn't go to that neighbour."""
@@ -2641,28 +2658,41 @@ class RegionsManager(th.Thread):
 		temp_directory = os.path.join(sc4mp_server_path, "_Temp", "inbound", save_id, "neighbors")
 		os.makedirs(temp_directory, exist_ok=True)
 
-		# The server's savegame of this city, and the neighbours whose deals with it the server changed since it was last pushed from the server's savegame
-		synced = list(entry.get("synced_deals", []))
+		# The server's savegame of this city, and whether the push started from it
 		previous_region_view = None
 		started_from_server = True
 		if entry.get("filename"):
 			previous_filename = os.path.join(sc4mp_server_path, "Regions", region, entry["filename"])
 			if os.path.exists(previous_filename):
-				started_from_server = base_hashcode == md5(previous_filename)
 				with SC4Savegame(previous_filename, error_callback=show_error) as previous:
 					previous_region_view = previous.read_region_view()
-				if previous_region_view is None:
-					report(f"- unable to read the region view of the server's savegame of {coords}, so its neighbours aren't synced", self)
-					return savegame, [], False
-		if started_from_server:
-			synced = []
-			entry.pop("synced_deals", None)
+				if previous_region_view is None or previous_region_view["tile"] != tile:
+					print(f"[WARNING] Unable to read the region view of the server's savegame of {coords}, so its neighbours aren't synced.")
+					return None, []
+				started_from_server = base_hashcode == md5(previous_filename)
+
+		# The neighbours whose deals with this city the server changed since it was last pushed from the server's savegame, and which of those deals are kept as they are on the server
+		synced = []
+		kept_deals = []
+		if not started_from_server:
+			for neighbor_coords in entry.get("synced_deals", []):
+				deals = get_deals(region_view["deals"], neighbor_coords)
+				server_deals = get_deals(previous_region_view["deals"], neighbor_coords)
+				if deals == server_deals:
+					continue	# the push has them, so the mayor has them now
+				if base_hashcode is None and deals:
+					continue	# the mayor made or kept deals with that neighbour
+				synced.append(neighbor_coords)
+				kept_deals += server_deals
+		entry["synced_deals"] = synced
+		if not synced:
+			entry.pop("synced_deals")
 
 		# Keep those deals as they are on the server, and the connection changes still waiting for this city there (the game makes them when it loads the city, so the ones it hasn't made yet are the ones it didn't load)
-		kept = False
+		kept_filename = None
 		if not started_from_server:
 			deals = [[deal for deal in deals_list if get_deal_coords(deal) not in synced] for deals_list in region_view["deals"]]
-			deals[1] += [deal for deal in previous_region_view["deals"][0] + previous_region_view["deals"][1] if get_deal_coords(deal) in synced]
+			deals[1] += kept_deals
 			pending = list(region_view["pending"])
 			for change in previous_region_view["pending"]:
 				connection_type, x, z, added = struct.unpack("<IiiB", change)
@@ -2673,105 +2703,119 @@ class RegionsManager(th.Thread):
 				region_view["pending"] = pending
 				kept_filename = os.path.join(temp_directory, "kept.sc4")
 				savegame.write_region_view(region_view, kept_filename)
-				with SC4Savegame(kept_filename, error_callback=show_error) as kept_savegame:
-					if kept_savegame.read_region_view() is None:
+				with SC4Savegame(kept_filename, error_callback=show_error) as kept:
+					if kept.read_region_view() is None:
 						raise ServerException("The savegame can't be read with what was kept.")
-				savegame.close()
-				savegame = SC4Savegame(kept_filename, error_callback=show_error)
-				savegame.get_SC4ReadRegionalCity()
-				kept = True
 				report(f"- kept what the server changed in {coords} since it was loaded", self)
 
-		# The connections this city is about to lose (a neighbour removed its end), which the neighbours shouldn't get back
-		removing = []
+		# The connections made in this city since it was last pushed (connections already there aren't synced again, so a neighbour that removed its end doesn't get it back), and the ones removed since, only if the push started from the server's savegame (an older savegame doesn't have the newer connections)
+		connections = set(region_view["connections"])
+		previous_connections = set()
+		if previous_region_view is not None:
+			previous_connections = set(previous_region_view["connections"])
+		added_connections = [connection for connection in region_view["connections"] if connection not in previous_connections and connection[0] in self.NETWORK_CONNECTION_TYPES]
+		removed_connections = []
+		if started_from_server and previous_region_view is not None:
+			removed_connections = [connection for connection in previous_region_view["connections"] if connection not in connections and connection[0] in self.NETWORK_CONNECTION_TYPES]
+
+		# Not the connections this city is about to lose (a neighbour removed its end)
 		for change in region_view["pending"]:
 			connection_type, x, z, added = struct.unpack("<IiiB", change)
-			if (connection_type, x, z) in removing:
-				removing.remove((connection_type, x, z))
-			if not added:
-				removing.append((connection_type, x, z))
-
-		# The connections removed in this city since it was last pushed. Not the ones without a network (eg. ferries), which SC4 would add instead
-		removed_connections = []
-		if previous_region_view is not None:
-			removed_connections = [connection for connection in previous_region_view["connections"] if connection not in region_view["connections"] and connection[0] in (1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12)]
+			if not added and (connection_type, x, z) in added_connections:
+				added_connections.remove((connection_type, x, z))
 
 		synced_neighbors = []
-		for neighbor_coords, x, y, neighbor_size in cities:
+		for neighbor_coords in sorted(set(city_tiles.values())):
+
+			if neighbor_coords == coords:
+				continue
+			x, y = [int(value) for value in neighbor_coords.split("_")]
+			neighbor_entry = data[neighbor_coords]
+			neighbor_size = neighbor_entry["size"]
 
 			# Only cities along an edge can have deals and connections
 			beside = (x + neighbor_size == tile[0] or tile[0] + size == x) and y < tile[1] + size and tile[1] < y + neighbor_size
 			above_or_below = (y + neighbor_size == tile[1] or tile[1] + size == y) and x < tile[0] + size and tile[0] < x + neighbor_size
-			if neighbor_coords == coords or (not beside and not above_or_below):
+			if not beside and not above_or_below:
 				continue
 
-			neighbor_entry = data[neighbor_coords]
-			neighbor_filename = os.path.join(sc4mp_server_path, "Regions", region, neighbor_entry["filename"])
-			if not os.path.exists(neighbor_filename):
+			try:
+
+				neighbor_filename = os.path.join(sc4mp_server_path, "Regions", region, neighbor_entry["filename"])
+				if not os.path.exists(neighbor_filename):
+					continue
+
+				temp_filename = os.path.join(temp_directory, f"{neighbor_coords}.sc4")
+				with SC4Savegame(neighbor_filename, error_callback=show_error) as neighbor:
+
+					neighbor_region_view = neighbor.read_region_view()
+					if neighbor_region_view is None or neighbor_region_view["tile"] != (x, y) or neighbor_region_view["size"][0] != neighbor_size:
+						print(f"[WARNING] Unable to read the region view of {neighbor_coords}, so it isn't synced with {coords}.")
+						continue
+
+					# Nothing to do for a city that isn't established: SC4 builds all its neighbours' connections when it is
+					if not neighbor_region_view["established"]:
+						continue
+
+					# Its deals with this city are made the same as this city's deals with it, unless the server's are kept (see above). Like SC4, the deals with other cities go in the first list and the ones with this city in the second
+					synced_deals = False
+					own_deals = get_deals(region_view["deals"], neighbor_coords)
+					if neighbor_coords not in synced and len(own_deals) <= self.MAX_SYNCED_DEALS and len(own_deals) == len(set(struct.unpack_from("<I", deal, 2)[0] for deal in own_deals)):
+						neighbor_deals = neighbor_region_view["deals"][0] + neighbor_region_view["deals"][1]
+						other_deals = [deal for deal in neighbor_deals if coords not in [city_tiles.get(deal_tile) for deal_tile in SC4Savegame.get_neighbor_deal_tiles(deal)]]
+						if own_deals != [deal for deal in neighbor_deals if deal not in other_deals]:
+							neighbor_region_view["deals"] = [other_deals, own_deals]
+							synced_deals = True
+
+					# What's waiting for each of its connections: `True` if it has it or is about to get it, `False` if it's about to lose it
+					waiting = {connection: True for connection in neighbor_region_view["connections"]}
+					for change in neighbor_region_view["pending"]:
+						connection_type, cell_x, cell_z, added = struct.unpack("<IiiB", change)
+						waiting[(connection_type, cell_x, cell_z)] = added != 0
+
+					# It gets its end of the connections made to it in this city, and loses its end of the ones removed there
+					changes = []
+					for connections_list, added in [(added_connections, 1), (removed_connections, 0)]:
+						for connection in connections_list:
+							neighbor_cell = get_neighbor_cell(connection, x, y, neighbor_size)
+							if neighbor_cell is None:
+								continue
+							neighbor_connection = (connection[0], neighbor_cell[0], neighbor_cell[1])
+							if waiting.get(neighbor_connection, False) != (added != 0):
+								changes.append(struct.pack("<IiiB", connection[0], neighbor_cell[0], neighbor_cell[1], added))
+								waiting[neighbor_connection] = added != 0
+					if len(changes) > self.MAX_SYNCED_CONNECTIONS:
+						print(f"[WARNING] {coords} made or removed {len(changes)} connections to {neighbor_coords} since it was last pushed, so none are synced.")
+						changes = []
+
+					if not synced_deals and not changes:
+						continue
+					neighbor_region_view["pending"] = neighbor_region_view["pending"] + changes
+					neighbor.write_region_view(neighbor_region_view, temp_filename)
+
+				# Never replace a savegame with one that can't be read
+				with SC4Savegame(temp_filename, error_callback=show_error) as neighbor:
+					if neighbor.read_region_view() is None:
+						raise ServerException("The synced savegame can't be read.")
+
+				# Keep a backup, like for pushed savegames, then replace it
+				backup_directory = os.path.join(sc4mp_server_path, "Regions", region, "_Backups", neighbor_coords)
+				os.makedirs(backup_directory, exist_ok=True)
+				while (sc4mp_config["BACKUPS"]["max_savegame_backups"] is not None and len(os.listdir(backup_directory)) > sc4mp_config["BACKUPS"]["max_savegame_backups"]):
+					delete_filename = random.choice(os.listdir(backup_directory))
+					if delete_filename == "reset.sc4":
+						continue
+					os.remove(os.path.join(backup_directory, delete_filename))
+				shutil.copy(neighbor_filename, os.path.join(backup_directory, datetime.now().strftime("%Y%m%d%H%M%S") + ".sc4"))
+				os.replace(temp_filename, neighbor_filename)
+
+			except Exception as e:
+
+				print(f"[WARNING] Unable to sync {neighbor_coords} with {coords}: {e!r}")
 				continue
-
-			temp_filename = os.path.join(temp_directory, f"{neighbor_coords}.sc4")
-			with SC4Savegame(neighbor_filename, error_callback=show_error) as neighbor:
-
-				neighbor_region_view = neighbor.read_region_view()
-				if neighbor_region_view is None or neighbor_region_view["tile"] != (x, y) or neighbor_region_view["size"][0] != neighbor_size:
-					report(f"- unable to read the region view of {neighbor_coords}, so it isn't synced", self)
-					continue
-
-				# Nothing to do for a city that isn't established: SC4 builds all its neighbours' connections when it is
-				if not neighbor_region_view["established"]:
-					continue
-
-				# Its deals with this city are made the same as this city's deals with it, unless the server's are kept (see above). Like SC4, the deals with other cities go in the first list and the ones with this city in the second
-				synced_deals = False
-				if neighbor_coords not in synced:
-					neighbor_deals = neighbor_region_view["deals"][0] + neighbor_region_view["deals"][1]
-					own_deals = [deal for deal in region_view["deals"][0] + region_view["deals"][1] if get_deal_coords(deal) == neighbor_coords and struct.unpack_from("<I", deal, 2)[0] in range(0x4773ffe0, 0x4773ffe6)]
-					other_deals = [deal for deal in neighbor_deals if coords not in [get_city_coords(tile_x, tile_y) for tile_x, tile_y in SC4Savegame.get_neighbor_deal_tiles(deal)]]
-					if own_deals != [deal for deal in neighbor_deals if deal not in other_deals]:
-						neighbor_region_view["deals"] = [other_deals, own_deals]
-						synced_deals = True
-
-				# What's waiting for each of its connections: `True` if it has it or is about to get it, `False` if it's about to lose it
-				waiting = {connection: True for connection in neighbor_region_view["connections"]}
-				for change in neighbor_region_view["pending"]:
-					connection_type, cell_x, cell_z, added = struct.unpack("<IiiB", change)
-					waiting[(connection_type, cell_x, cell_z)] = added != 0
-
-				# It gets its end of this city's connections to it, and loses its end of the ones removed in this city. Like SC4, only once per connection made (or already there when the server first syncs it), so what the game couldn't build isn't tried again at every push
-				pending = list(neighbor_region_view["pending"])
-				synced_connections = list(neighbor_entry.get("synced_connections", []))
-				for connections, added in [(region_view["connections"], 1), (removed_connections, 0)]:
-					for connection in connections:
-						neighbor_cell = get_neighbor_cell(connection, x, y, neighbor_size)
-						if neighbor_cell is None or (added and connection in removing):
-							continue
-						neighbor_connection = (connection[0], neighbor_cell[0], neighbor_cell[1])
-						key = f"{connection[0]}_{neighbor_cell[0]}_{neighbor_cell[1]}"
-						if added and previous_region_view is not None and connection in previous_region_view["connections"] and key in synced_connections:
-							continue
-						if waiting.get(neighbor_connection, False) != (added != 0):
-							pending.append(struct.pack("<IiiB", connection[0], neighbor_cell[0], neighbor_cell[1], added))
-							waiting[neighbor_connection] = added != 0
-							if added and key not in synced_connections:
-								synced_connections.append(key)
-
-				if not synced_deals and pending == neighbor_region_view["pending"]:
-					continue
-				neighbor_region_view["pending"] = pending
-				neighbor.write_region_view(neighbor_region_view, temp_filename)
-
-			# Never replace a savegame with one that can't be read
-			with SC4Savegame(temp_filename, error_callback=show_error) as neighbor:
-				if neighbor.read_region_view() is None:
-					report(f"- unable to read the synced savegame of {neighbor_coords}, so it isn't synced", self)
-					continue
-			shutil.copy(temp_filename, neighbor_filename)
 
 			# The neighbour's mayor may have the city open, so their next push won't have these deals
 			neighbor_entry["hashcode"] = md5(neighbor_filename)
-			if synced_connections:
-				neighbor_entry["synced_connections"] = synced_connections
 			if synced_deals:
 				neighbor_synced = neighbor_entry.setdefault("synced_deals", [])
 				if coords not in neighbor_synced:
@@ -2779,7 +2823,13 @@ class RegionsManager(th.Thread):
 			synced_neighbors.append(neighbor_coords)
 			report(f"- synced {neighbor_coords} with {coords}", self)
 
-		return savegame, synced_neighbors, kept
+		# Opened last, so it isn't left open if anything before fails
+		kept_savegame = None
+		if kept_filename is not None:
+			kept_savegame = SC4Savegame(kept_filename, error_callback=show_error)
+			kept_savegame.get_SC4ReadRegionalCity()
+
+		return kept_savegame, synced_neighbors
 			
 
 class FileTablesManager(th.Thread):
