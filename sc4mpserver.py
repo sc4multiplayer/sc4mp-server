@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import gzip
 import hashlib
 import inspect
 import json
@@ -2428,6 +2429,21 @@ class RegionsManager(th.Thread):
 										if delete_filename == "reset.sc4":
 											continue
 										os.remove(os.path.join(backup_directory, delete_filename))
+
+									# Gzip the previous backup, since savegames still compress well. The newest backup stays a plain savegame so it can be restored by hand, and `reset.sc4` stays one since tile resets copy it
+									try:
+										previous_backups = []
+										for backup_filename in os.listdir(backup_directory):
+											if backup_filename.endswith(".sc4") and backup_filename != "reset.sc4":
+												previous_backups.append(backup_filename)
+										if len(previous_backups) > 0:
+											previous_backup = os.path.join(backup_directory, max(previous_backups))
+											with open(previous_backup, "rb") as source_file, gzip.open(previous_backup + ".gz", "wb", compresslevel=6) as gzip_file:
+												shutil.copyfileobj(source_file, gzip_file)
+											os.remove(previous_backup)
+									except Exception as e:
+										show_error(f"Unable to compress the previous savegame backup in \"{backup_directory}\".\n\n{e}")
+
 									destination = os.path.join(backup_directory, datetime.now().strftime("%Y%m%d%H%M%S") + ".sc4")
 									shutil.copy(filename, destination)
 									#TODO delete old backups
