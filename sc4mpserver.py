@@ -1183,6 +1183,14 @@ class Server(th.Thread):
 			report("Shutting down...")
 			sc4mp_server_running = False
 
+			# Stop waiting for requests on idle connections, so they don't keep the server running until they time out (requests already being handled are left to finish)
+			for thread in th.enumerate():
+				if isinstance(thread, RequestHandler) and thread.waiting:
+					try:
+						thread.c.shutdown(socket.SHUT_RDWR)
+					except OSError:
+						pass
+
 
 	def socket(self) -> ServerSocket:
 
@@ -2758,6 +2766,9 @@ class RequestHandler(BaseRequestHandler):
 		# Set by `res_save()`, so its temporary files can be purged if the save is rejected
 		self.save_id = None
 
+		# Whether it's still waiting for the request, so the connection can be closed when the server stops
+		self.waiting = True
+
 
 	def run(self):
 
@@ -2770,6 +2781,7 @@ class RequestHandler(BaseRequestHandler):
 			try:
 
 				self.recv_request()
+				self.waiting = False
 
 				# Not pings, which every launcher sends every few seconds, so they'd flood the log
 				if self.command != "Ping":
