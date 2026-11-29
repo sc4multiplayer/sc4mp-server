@@ -2424,9 +2424,8 @@ class RegionsManager(th.Thread):
 									if not os.path.exists(backup_directory):
 										os.makedirs(backup_directory)
 									while (sc4mp_config["BACKUPS"]["max_savegame_backups"] is not None and len(os.listdir(backup_directory)) > sc4mp_config["BACKUPS"]["max_savegame_backups"]):
-										# Delete the oldest backup (they're named by the time they were made, so the first by name), but never the reset savegame
-										delete_filename = min(os.listdir(backup_directory))
-										if delete_filename == "reset.sc4":
+										delete_filename = self.get_backup_to_delete(backup_directory)
+										if delete_filename is None:
 											break
 										os.remove(os.path.join(backup_directory, delete_filename))
 									destination = os.path.join(backup_directory, datetime.now().strftime("%Y%m%d%H%M%S") + ".sc4")
@@ -2549,6 +2548,33 @@ class RegionsManager(th.Thread):
 			with open(filename, 'w') as file:
 				json.dump(data, file, indent=4)
 			os.unlink(temp_filename)
+
+
+	def get_backup_to_delete(self, backup_directory):
+		"""Returns the savegame backup to delete when there are too many, so the ones kept stay spread over the city's history: never the newest, the oldest or the reset savegame, but the one made closest in time to the backups before and after it. With only one or two backups, the oldest. `None` if there's none to delete."""
+
+		# The backups, oldest first (they're named by the time they were made)
+		backups = []
+		for filename in sorted(os.listdir(backup_directory)):
+			try:
+				backups.append((datetime.strptime(filename, "%Y%m%d%H%M%S.sc4"), filename))
+			except ValueError:
+				continue	# eg. the reset savegame
+
+		if len(backups) == 0:
+			return None
+		if len(backups) <= 2:
+			return backups[0][1]
+
+		# The backup whose neighbours are closest together, so deleting it leaves the smallest gap
+		delete_filename = None
+		smallest_gap = None
+		for index in range(1, len(backups) - 1):
+			gap = backups[index + 1][0] - backups[index - 1][0]
+			if smallest_gap is None or gap < smallest_gap:
+				smallest_gap = gap
+				delete_filename = backups[index][1]
+		return delete_filename
 
 
 	def get_mtime(self):
