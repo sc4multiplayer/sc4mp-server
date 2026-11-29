@@ -2599,12 +2599,12 @@ class RegionsManager(th.Thread):
 
 		entry = data[coords]
 
-		region_view = savegame.read_region_view()
-		if region_view is None:
+		region_view = savegame.get_SC4ReadRegionalCity()
+		if region_view["neighborDeals"] is None:
 			print(f"[WARNING] Unable to read the region view of {coords}, so its neighbours aren't synced.")
 			return None, []	# eg. a savegame of another version of SC4
-		tile = region_view["tile"]
-		size = region_view["size"][0]
+		tile = (region_view["tileXLocation"], region_view["tileYLocation"])
+		size = region_view["citySizeX"]
 
 		# The cities of the region, by the tiles they're on, to find the city a tile is in
 		city_tiles = {}
@@ -2647,8 +2647,8 @@ class RegionsManager(th.Thread):
 			previous_filename = os.path.join(sc4mp_server_path, "Regions", region, entry["filename"])
 			if os.path.exists(previous_filename):
 				with SC4Savegame(previous_filename, error_callback=show_error) as previous:
-					previous_region_view = previous.read_region_view()
-				if previous_region_view is None or previous_region_view["tile"] != tile:
+					previous_region_view = previous.get_SC4ReadRegionalCity()
+				if previous_region_view["neighborDeals"] is None or (previous_region_view["tileXLocation"], previous_region_view["tileYLocation"]) != tile:
 					print(f"[WARNING] Unable to read the region view of the server's savegame of {coords}, so its neighbours aren't synced.")
 					return None, []
 				started_from_server = base_hashcode == md5(previous_filename)
@@ -2658,8 +2658,8 @@ class RegionsManager(th.Thread):
 		kept_deals = []
 		if not started_from_server:
 			for neighbor_coords in entry.get("synced_deals", []):
-				deals = get_deals(region_view["deals"], neighbor_coords)
-				server_deals = get_deals(previous_region_view["deals"], neighbor_coords)
+				deals = get_deals(region_view["neighborDeals"], neighbor_coords)
+				server_deals = get_deals(previous_region_view["neighborDeals"], neighbor_coords)
 				if deals == server_deals:
 					continue	# the push has them, so the mayor has them now
 				if base_hashcode is None and deals:
@@ -2673,14 +2673,14 @@ class RegionsManager(th.Thread):
 		# Keep those deals as they are on the server
 		kept_filename = None
 		if not started_from_server:
-			deals = [[deal for deal in deals_list if get_deal_coords(deal) not in synced] for deals_list in region_view["deals"]]
+			deals = [[deal for deal in deals_list if get_deal_coords(deal) not in synced] for deals_list in region_view["neighborDeals"]]
 			deals[1] += kept_deals
-			if deals != region_view["deals"]:
-				region_view["deals"] = deals
+			if deals != region_view["neighborDeals"]:
+				region_view["neighborDeals"] = deals
 				kept_filename = os.path.join(temp_directory, "kept.sc4")
-				savegame.write_region_view(region_view, kept_filename)
+				savegame.write_SC4ReadRegionalCity(kept_filename)
 				with SC4Savegame(kept_filename, error_callback=show_error) as kept:
-					if kept.read_region_view() is None:
+					if kept.get_SC4ReadRegionalCity()["neighborDeals"] is None:
 						raise ServerException("The savegame can't be read with what was kept.")
 				report(f"- kept what the server changed in {coords} since it was loaded", self)
 
@@ -2708,32 +2708,32 @@ class RegionsManager(th.Thread):
 				temp_filename = os.path.join(temp_directory, f"{neighbor_coords}.sc4")
 				with SC4Savegame(neighbor_filename, error_callback=show_error) as neighbor:
 
-					neighbor_region_view = neighbor.read_region_view()
-					if neighbor_region_view is None or neighbor_region_view["tile"] != (x, y) or neighbor_region_view["size"][0] != neighbor_size:
+					neighbor_region_view = neighbor.get_SC4ReadRegionalCity()
+					if neighbor_region_view["neighborDeals"] is None or (neighbor_region_view["tileXLocation"], neighbor_region_view["tileYLocation"]) != (x, y) or neighbor_region_view["citySizeX"] != neighbor_size:
 						print(f"[WARNING] Unable to read the region view of {neighbor_coords}, so it isn't synced with {coords}.")
 						continue
 
-					# A city that isn't established has no deals
-					if not neighbor_region_view["established"]:
+					# A city that isn't established (in mayor mode) has no deals
+					if not neighbor_region_view["modeFlag"]:
 						continue
 
 					# Its deals with this city are made the same as this city's deals with it, unless the server's are kept (see above). Like SC4, the deals with other cities go in the first list and the ones with this city in the second
 					synced_deals = False
-					own_deals = get_deals(region_view["deals"], neighbor_coords)
+					own_deals = get_deals(region_view["neighborDeals"], neighbor_coords)
 					if neighbor_coords not in synced and len(own_deals) <= self.MAX_SYNCED_DEALS and len(own_deals) == len(set(struct.unpack_from("<I", deal, 2)[0] for deal in own_deals)):
-						neighbor_deals = neighbor_region_view["deals"][0] + neighbor_region_view["deals"][1]
+						neighbor_deals = neighbor_region_view["neighborDeals"][0] + neighbor_region_view["neighborDeals"][1]
 						other_deals = [deal for deal in neighbor_deals if coords not in [city_tiles.get(deal_tile) for deal_tile in SC4Savegame.get_neighbor_deal_tiles(deal)]]
 						if own_deals != [deal for deal in neighbor_deals if deal not in other_deals]:
-							neighbor_region_view["deals"] = [other_deals, own_deals]
+							neighbor_region_view["neighborDeals"] = [other_deals, own_deals]
 							synced_deals = True
 
 					if not synced_deals:
 						continue
-					neighbor.write_region_view(neighbor_region_view, temp_filename)
+					neighbor.write_SC4ReadRegionalCity(temp_filename)
 
 				# Never replace a savegame with one that can't be read
 				with SC4Savegame(temp_filename, error_callback=show_error) as neighbor:
-					if neighbor.read_region_view() is None:
+					if neighbor.get_SC4ReadRegionalCity()["neighborDeals"] is None:
 						raise ServerException("The synced savegame can't be read.")
 
 				# Keep a backup, like for pushed savegames, then replace it
