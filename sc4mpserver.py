@@ -2586,7 +2586,6 @@ class RegionsManager(th.Thread):
 
 	# The connection types that are networks SC4 builds at the border (rail, road, highway, power line, pipe, subway, light rail, avenue, street, monorail, ground highway), not ferries
 	NETWORK_CONNECTION_TYPES = (1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12)
-	MAX_SYNCED_CONNECTIONS = 16	# connections made or removed along one border in one push. More isn't something a mayor builds between saves, so none are synced
 	MAX_SYNCED_DEALS = 6	# deals between two cities: one of each type (buying and selling power, water and garbage)
 
 
@@ -2784,9 +2783,6 @@ class RegionsManager(th.Thread):
 							if waiting.get(neighbor_connection, False) != (added != 0):
 								changes.append(struct.pack("<IiiB", connection[0], neighbor_cell[0], neighbor_cell[1], added))
 								waiting[neighbor_connection] = added != 0
-					if len(changes) > self.MAX_SYNCED_CONNECTIONS:
-						print(f"[WARNING] {coords} made or removed {len(changes)} connections to {neighbor_coords} since it was last pushed, so none are synced.")
-						changes = []
 
 					if not synced_deals and not changes:
 						continue
