@@ -73,6 +73,7 @@ SC4MP_HOST = None
 SC4MP_PORT = None
 
 SC4MP_BUFFER_SIZE = 4096
+SC4MP_SEND_BUFFER_SIZE = 262144	# bytes read from a file at a time when sending it to a launcher, since small reads take most of the server's CPU during downloads
 
 SC4MP_DELAY = .1
 SC4MP_FILESTREAM_TIMEOUT = 60	# seconds a launcher sending or receiving files can pause for (eg. while it writes a file), however low `connection_timeout` is
@@ -760,18 +761,19 @@ def send_filestream(c, rootpath):
 			return
 	filetable = ft
 
-	# Loop through the filetable and send the respective data
+	# Loop through the filetable and send the respective data (read into the same buffer each time, instead of making a new one for each read)
+	buffer = memoryview(bytearray(SC4MP_SEND_BUFFER_SIZE))
 	for _, size, relpath in filetable:
 		with open(os.path.join(rootpath, relpath), "rb") as file:
 			size_read = 0
 			while True:
 				size_remaining = size - size_read
-				buffer_size = min(size_remaining, SC4MP_BUFFER_SIZE)
-				data = file.read(buffer_size)
-				if not data:
+				buffer_size = min(size_remaining, SC4MP_SEND_BUFFER_SIZE)
+				bytes_read = file.readinto(buffer[:buffer_size])
+				if not bytes_read:
 					break
-				size_read += len(data)
-				c.sendall(data)
+				size_read += bytes_read
+				c.sendall(buffer[:bytes_read])
 
 
 def get_file_table(rootpath):
