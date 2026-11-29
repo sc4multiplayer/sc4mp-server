@@ -157,6 +157,7 @@ sc4mp_server_path = "_SC4MP"
 sc4mp_server_running = False
 
 sc4mp_request_threads = 0
+sc4mp_request_threads_lock = th.Lock()	# the count is changed by the accept loop and by each request thread
 
 sc4mp_system_tray_icon_manager = None
 sc4mp_last_save = None
@@ -1155,7 +1156,8 @@ class Server(th.Thread):
 
 						self.log_client(c)
 
-						sc4mp_request_threads += 1
+						with sc4mp_request_threads_lock:
+							sc4mp_request_threads += 1
 
 						RequestHandler(c).start()	
 
@@ -2795,11 +2797,14 @@ class RequestHandler(BaseRequestHandler):
 
 				self.c.close()	# also when the request failed, so the launcher isn't left waiting for its timeout
 
-			sc4mp_request_threads -= 1
-
 		except Exception as e:
 
 			fatal_error(e)
+
+		finally:
+
+			with sc4mp_request_threads_lock:
+				sc4mp_request_threads -= 1
 
 
 	def authenticate(self):
