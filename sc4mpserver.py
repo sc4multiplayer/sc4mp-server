@@ -155,6 +155,7 @@ SC4MP_INVITES_DOMAIN = "invite.sc4mp.org"
 sc4mp_server_path = "_SC4MP"
 
 sc4mp_server_running = False
+sc4mp_server_stopped = False	# set once the server has shut down, so threads still waiting for it to start stop waiting
 
 sc4mp_request_threads = 0
 
@@ -1088,7 +1089,7 @@ class Server(th.Thread):
 		
 		try:
 
-			global sc4mp_server_running, sc4mp_request_threads
+			global sc4mp_server_running, sc4mp_server_stopped, sc4mp_request_threads
 
 			report("Starting server...")
 
@@ -1182,6 +1183,7 @@ class Server(th.Thread):
 
 			report("Shutting down...")
 			sc4mp_server_running = False
+			sc4mp_server_stopped = True
 
 
 	def socket(self) -> ServerSocket:
@@ -1957,7 +1959,7 @@ class BackupsManager(th.Thread):
 
 			set_thread_name("BakThread", enumerate=False)
 
-			while not sc4mp_server_running:
+			while not sc4mp_server_running and not sc4mp_server_stopped:
 				
 				time.sleep(SC4MP_DELAY)
 
@@ -2225,7 +2227,7 @@ class DatabaseManager(th.Thread, Database):
 
 			global sc4mp_server_running
 
-			while not sc4mp_server_running:
+			while not sc4mp_server_running and not sc4mp_server_stopped:
 				time.sleep(SC4MP_DELAY)
 
 			set_thread_name("DbThread")
@@ -2272,7 +2274,7 @@ class RegionsManager(th.Thread):
 
 			global sc4mp_server_running
 
-			while not sc4mp_server_running:
+			while not sc4mp_server_running and not sc4mp_server_stopped:
 				
 				time.sleep(SC4MP_DELAY)
 
@@ -2570,7 +2572,7 @@ class FileTablesManager(th.Thread):
 
 		try:
 
-			while (not sc4mp_server_running):
+			while (not sc4mp_server_running and not sc4mp_server_stopped):
 
 				time.sleep(SC4MP_DELAY)
 
@@ -3588,7 +3590,7 @@ class ServerList(th.Thread):
 		try:
 
 			# Wait until the server starts
-			while not sc4mp_server_running:
+			while not sc4mp_server_running and not sc4mp_server_stopped:
 				time.sleep(SC4MP_DELAY)
 
 			set_thread_name("SLThread", enumerate=False)
