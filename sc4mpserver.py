@@ -46,24 +46,16 @@ from core.util import *
 
 # Globals
 
-SC4MP_VERSION = "0.9.1"
+SC4MP_VERSION = "0.9.2"
 
 SC4MP_SERVERS = get_server_list()
 
 SC4MP_GITHUB_REPO = "sc4multiplayer/sc4mp-server"
 
 SC4MP_URL = "www.sc4mp.org"
-SC4MP_CONTRIBUTORS_URL = f"https://github.com/{SC4MP_GITHUB_REPO}/contributors/"
-SC4MP_ISSUES_URL = f"https://github.com/{SC4MP_GITHUB_REPO}/issues/"
-SC4MP_RELEASES_URL = f"https://github.com/{SC4MP_GITHUB_REPO}/releases/"
-
-SC4MP_AUTHOR_NAME = "SimCity 4 Multiplayer Project"
-SC4MP_WEBSITE_NAME = "www.sc4mp.org"
-SC4MP_LICENSE_NAME = "MIT-0"
 
 SC4MP_CONFIG_PATH = None
 SC4MP_LOG_PATH = "sc4mpserver.log" #-" + datetime.now().strftime("%Y%m%d%H%M%S") + ".log"
-SC4MP_README_PATH = "readme.html"
 SC4MP_RESOURCES_PATH = "resources"
 
 SC4MP_TITLE = format_title("SC4MP Server", version=SC4MP_VERSION)
@@ -155,8 +147,10 @@ SC4MP_INVITES_DOMAIN = "invite.sc4mp.org"
 sc4mp_server_path = "_SC4MP"
 
 sc4mp_server_running = False
+sc4mp_server_stopped = False	# set once the server has shut down, so threads still waiting for it to start stop waiting
 
 sc4mp_request_threads = 0
+sc4mp_request_threads_lock = th.Lock()	# the count is changed by the accept loop and by each request thread
 
 sc4mp_system_tray_icon_manager = None
 sc4mp_last_save = None
@@ -821,7 +815,6 @@ def receive_file(c, filename, filesize):
 				raise ServerException("Connection closed by client.")
 			f.write(bytes_read)
 			filesize_read += len(bytes_read)
-			#print('Downloading "' + filename + '" (' + str(filesize_read) + " / " + str(filesize) + " bytes)...", int(filesize_read), int(filesize)) #os.path.basename(os.path.normpath(filename))
 
 
 def sleep_while_running(seconds):
@@ -834,25 +827,6 @@ def sleep_while_running(seconds):
 
 def report(message, obj=None, msg_type="INFO", ): #TODO do this in the logger to make sure output prints correctly
 	
-	'''color = '\033[94m '
-	output = datetime.now().strftime("[%H:%M:%S] [SC4MP")
-	obj = None
-	for item in inspect.stack():
-		if (obj != None):
-			break
-		try:
-			obj = item[0].f_locals["self"]
-		except Exception:
-			pass
-	if (obj != None):
-		output += "/" + obj.__class__.__name__
-		color = '\033[0m '
-	output+= "] [" + msg_type + "] " + message
-	if (msg_type=="WARNING"):
-		color = '\033[93m '
-	elif (msg_type == "ERROR" or msg_type == "FATAL"):
-		color = '\033[91m '
-	print(color + output)'''
 	print("[" + msg_type + "] " + message)
 
 
@@ -917,12 +891,6 @@ def show_error(e, no_ui=False):
 
 	print("[ERROR] " + message + "\n\n" + traceback.format_exc())
 
-	'''if (not no_ui):
-		if (sc4mp_ui != None):
-			if (sc4mp_ui == True):
-				tk.Tk().withdraw()
-			messagebox.showerror(SC4MP_TITLE, message)'''
-
 
 def fatal_error(e):
 	
@@ -934,11 +902,6 @@ def fatal_error(e):
 		message = str(e)
 
 	print("[FATAL] " + message + "\n\n" + traceback.format_exc())
-
-	'''if (sc4mp_ui != None):
-		if (sc4mp_ui == True):
-			tk.Tk().withdraw()
-		messagebox.showerror(SC4MP_TITLE, message)'''
 
 	global sc4mp_server_running
 	sc4mp_server_running = False
@@ -1088,7 +1051,7 @@ class Server(th.Thread):
 		
 		try:
 
-			global sc4mp_server_running, sc4mp_request_threads
+			global sc4mp_server_running, sc4mp_server_stopped, sc4mp_request_threads
 
 			report("Starting server...")
 
@@ -1155,7 +1118,8 @@ class Server(th.Thread):
 
 						self.log_client(c)
 
-						sc4mp_request_threads += 1
+						with sc4mp_request_threads_lock:
+							sc4mp_request_threads += 1
 
 						RequestHandler(c).start()	
 
@@ -1182,6 +1146,15 @@ class Server(th.Thread):
 
 			report("Shutting down...")
 			sc4mp_server_running = False
+			sc4mp_server_stopped = True
+
+			# Stop waiting for requests on idle connections, so they don't keep the server running until they time out (requests already being handled are left to finish)
+			for thread in th.enumerate():
+				if isinstance(thread, RequestHandler) and thread.waiting:
+					try:
+						thread.c.shutdown(socket.SHUT_RDWR)
+					except OSError:
+						pass
 
 
 	def socket(self) -> ServerSocket:
@@ -1335,46 +1308,6 @@ class Server(th.Thread):
 			sc4mp_system_tray_icon_manager.status("Preparing", "Running in the background. Click on the system tray icon to manage your sever.")
 		else:
 			sc4mp_system_tray_icon_manager = None
-
-		'''global SC4MP_HOST
-		global SC4MP_PORT
-		global SC4MP_SERVER_ID
-		global SC4MP_SERVER_NAME
-		global SC4MP_SERVER_DESCRIPTION
-
-		report("Loading config...")
-
-		config_path = os.path.join(sc4mp_server_path, "serverconfig.ini")
-
-		try:
-
-			config = configparser.RawConfigParser()
-			config.read(config_path)
-
-			SC4MP_HOST = config.get('server', "host")
-			SC4MP_PORT = int(config.get('server', 'port'))
-			SC4MP_SERVER_ID = config.get('server', "server_id")
-			SC4MP_SERVER_NAME = config.get('server', "server_name")
-			SC4MP_SERVER_DESCRIPTION = config.get('server', "server_description")
-
-		except Exception:
-
-			config.remove_section('server')
-			config.add_section('server')
-			config.set('server', 'host', default_host)
-			config.set('server', 'port', default_port)
-			config.set('server', 'server_id', default_server_id)
-			config.set('server', 'server_name', default_server_name)
-			config.set('server', 'server_description', default_server_description)
-			
-			with open(config_path, 'wt') as config_file:
-				config.write(config_file)
-
-			SC4MP_HOST = default_host
-			SC4MP_PORT = default_port
-			SC4MP_SERVER_ID = default_server_id
-			SC4MP_SERVER_NAME = default_server_name
-			SC4MP_SERVER_DESCRIPTION = default_server_description'''
 
 
 	def check_updates(self, periodic=False) -> bool:
@@ -1957,7 +1890,7 @@ class BackupsManager(th.Thread):
 
 			set_thread_name("BakThread", enumerate=False)
 
-			while not sc4mp_server_running:
+			while not sc4mp_server_running and not sc4mp_server_stopped:
 				
 				time.sleep(SC4MP_DELAY)
 
@@ -2225,7 +2158,7 @@ class DatabaseManager(th.Thread, Database):
 
 			global sc4mp_server_running
 
-			while not sc4mp_server_running:
+			while not sc4mp_server_running and not sc4mp_server_stopped:
 				time.sleep(SC4MP_DELAY)
 
 			set_thread_name("DbThread")
@@ -2272,7 +2205,7 @@ class RegionsManager(th.Thread):
 
 			global sc4mp_server_running
 
-			while not sc4mp_server_running:
+			while not sc4mp_server_running and not sc4mp_server_stopped:
 				
 				time.sleep(SC4MP_DELAY)
 
@@ -2601,12 +2534,12 @@ class RegionsManager(th.Thread):
 
 		entry = data[coords]
 
-		region_view = savegame.read_region_view()
-		if region_view is None:
+		region_view = savegame.get_SC4ReadRegionalCity()
+		if region_view["neighborDeals"] is None:
 			print(f"[WARNING] Unable to read the region view of {coords}, so its neighbours aren't synced.")
 			return None, []	# eg. a savegame of another version of SC4
-		tile = region_view["tile"]
-		size = region_view["size"][0]
+		tile = (region_view["tileXLocation"], region_view["tileYLocation"])
+		size = region_view["citySizeX"]
 
 		# The cities of the region, by the tiles they're on, to find the city a tile is in
 		city_tiles = {}
@@ -2664,8 +2597,8 @@ class RegionsManager(th.Thread):
 			previous_filename = os.path.join(sc4mp_server_path, "Regions", region, entry["filename"])
 			if os.path.exists(previous_filename):
 				with SC4Savegame(previous_filename, error_callback=show_error) as previous:
-					previous_region_view = previous.read_region_view()
-				if previous_region_view is None or previous_region_view["tile"] != tile:
+					previous_region_view = previous.get_SC4ReadRegionalCity()
+				if previous_region_view["neighborDeals"] is None or (previous_region_view["tileXLocation"], previous_region_view["tileYLocation"]) != tile:
 					print(f"[WARNING] Unable to read the region view of the server's savegame of {coords}, so its neighbours aren't synced.")
 					return None, []
 				started_from_server = base_hashcode == md5(previous_filename)
@@ -2675,8 +2608,8 @@ class RegionsManager(th.Thread):
 		kept_deals = []
 		if not started_from_server:
 			for neighbor_coords in entry.get("synced_deals", []):
-				deals = get_deals(region_view["deals"], neighbor_coords)
-				server_deals = get_deals(previous_region_view["deals"], neighbor_coords)
+				deals = get_deals(region_view["neighborDeals"], neighbor_coords)
+				server_deals = get_deals(previous_region_view["neighborDeals"], neighbor_coords)
 				if deals == server_deals:
 					continue	# the push has them, so the mayor has them now
 				if base_hashcode is None and deals:
@@ -2690,35 +2623,35 @@ class RegionsManager(th.Thread):
 		# Keep those deals as they are on the server, and the connection changes still waiting for this city there (the game makes them when it loads the city, so the ones it hasn't made yet are the ones it didn't load)
 		kept_filename = None
 		if not started_from_server:
-			deals = [[deal for deal in deals_list if get_deal_coords(deal) not in synced] for deals_list in region_view["deals"]]
+			deals = [[deal for deal in deals_list if get_deal_coords(deal) not in synced] for deals_list in region_view["neighborDeals"]]
 			deals[1] += kept_deals
-			pending = list(region_view["pending"])
-			for change in previous_region_view["pending"]:
+			pending = list(region_view["pendingConnections"])
+			for change in previous_region_view["pendingConnections"]:
 				connection_type, x, z, added = struct.unpack("<IiiB", change)
-				if change not in pending and ((connection_type, x, z) in region_view["connections"]) != (added != 0):
+				if change not in pending and ((connection_type, x, z) in region_view["neighborConnections"]) != (added != 0):
 					pending.append(change)
-			if deals != region_view["deals"] or pending != region_view["pending"]:
-				region_view["deals"] = deals
-				region_view["pending"] = pending
+			if deals != region_view["neighborDeals"] or pending != region_view["pendingConnections"]:
+				region_view["neighborDeals"] = deals
+				region_view["pendingConnections"] = pending
 				kept_filename = os.path.join(temp_directory, "kept.sc4")
-				savegame.write_region_view(region_view, kept_filename)
+				savegame.write_SC4ReadRegionalCity(kept_filename)
 				with SC4Savegame(kept_filename, error_callback=show_error) as kept:
-					if kept.read_region_view() is None:
+					if kept.get_SC4ReadRegionalCity()["neighborDeals"] is None:
 						raise ServerException("The savegame can't be read with what was kept.")
 				report(f"- kept what the server changed in {coords} since it was loaded", self)
 
 		# The connections made in this city since it was last pushed (connections already there aren't synced again, so a neighbour that removed its end doesn't get it back), and the ones removed since, only if the push started from the server's savegame (an older savegame doesn't have the newer connections)
-		connections = set(region_view["connections"])
+		connections = set(region_view["neighborConnections"])
 		previous_connections = set()
 		if previous_region_view is not None:
-			previous_connections = set(previous_region_view["connections"])
-		added_connections = [connection for connection in region_view["connections"] if connection not in previous_connections and connection[0] in self.NETWORK_CONNECTION_TYPES]
+			previous_connections = set(previous_region_view["neighborConnections"])
+		added_connections = [connection for connection in region_view["neighborConnections"] if connection not in previous_connections and connection[0] in self.NETWORK_CONNECTION_TYPES]
 		removed_connections = []
 		if started_from_server and previous_region_view is not None:
-			removed_connections = [connection for connection in previous_region_view["connections"] if connection not in connections and connection[0] in self.NETWORK_CONNECTION_TYPES]
+			removed_connections = [connection for connection in previous_region_view["neighborConnections"] if connection not in connections and connection[0] in self.NETWORK_CONNECTION_TYPES]
 
 		# Not the connections this city is about to lose (a neighbour removed its end)
-		for change in region_view["pending"]:
+		for change in region_view["pendingConnections"]:
 			connection_type, x, z, added = struct.unpack("<IiiB", change)
 			if not added and (connection_type, x, z) in added_connections:
 				added_connections.remove((connection_type, x, z))
@@ -2747,28 +2680,28 @@ class RegionsManager(th.Thread):
 				temp_filename = os.path.join(temp_directory, f"{neighbor_coords}.sc4")
 				with SC4Savegame(neighbor_filename, error_callback=show_error) as neighbor:
 
-					neighbor_region_view = neighbor.read_region_view()
-					if neighbor_region_view is None or neighbor_region_view["tile"] != (x, y) or neighbor_region_view["size"][0] != neighbor_size:
+					neighbor_region_view = neighbor.get_SC4ReadRegionalCity()
+					if neighbor_region_view["neighborDeals"] is None or (neighbor_region_view["tileXLocation"], neighbor_region_view["tileYLocation"]) != (x, y) or neighbor_region_view["citySizeX"] != neighbor_size:
 						print(f"[WARNING] Unable to read the region view of {neighbor_coords}, so it isn't synced with {coords}.")
 						continue
 
-					# Nothing to do for a city that isn't established: SC4 builds all its neighbours' connections when it is
-					if not neighbor_region_view["established"]:
+					# Nothing to do for a city that isn't established (in mayor mode): SC4 builds all its neighbours' connections when it is
+					if not neighbor_region_view["modeFlag"]:
 						continue
 
 					# Its deals with this city are made the same as this city's deals with it, unless the server's are kept (see above). Like SC4, the deals with other cities go in the first list and the ones with this city in the second
 					synced_deals = False
-					own_deals = get_deals(region_view["deals"], neighbor_coords)
+					own_deals = get_deals(region_view["neighborDeals"], neighbor_coords)
 					if neighbor_coords not in synced and len(own_deals) <= self.MAX_SYNCED_DEALS and len(own_deals) == len(set(struct.unpack_from("<I", deal, 2)[0] for deal in own_deals)):
-						neighbor_deals = neighbor_region_view["deals"][0] + neighbor_region_view["deals"][1]
+						neighbor_deals = neighbor_region_view["neighborDeals"][0] + neighbor_region_view["neighborDeals"][1]
 						other_deals = [deal for deal in neighbor_deals if coords not in [city_tiles.get(deal_tile) for deal_tile in SC4Savegame.get_neighbor_deal_tiles(deal)]]
 						if own_deals != [deal for deal in neighbor_deals if deal not in other_deals]:
-							neighbor_region_view["deals"] = [other_deals, own_deals]
+							neighbor_region_view["neighborDeals"] = [other_deals, own_deals]
 							synced_deals = True
 
 					# What's waiting for each of its connections: `True` if it has it or is about to get it, `False` if it's about to lose it
-					waiting = {connection: True for connection in neighbor_region_view["connections"]}
-					for change in neighbor_region_view["pending"]:
+					waiting = {connection: True for connection in neighbor_region_view["neighborConnections"]}
+					for change in neighbor_region_view["pendingConnections"]:
 						connection_type, cell_x, cell_z, added = struct.unpack("<IiiB", change)
 						waiting[(connection_type, cell_x, cell_z)] = added != 0
 
@@ -2786,12 +2719,12 @@ class RegionsManager(th.Thread):
 
 					if not synced_deals and not changes:
 						continue
-					neighbor_region_view["pending"] = neighbor_region_view["pending"] + changes
-					neighbor.write_region_view(neighbor_region_view, temp_filename)
+					neighbor_region_view["pendingConnections"] = neighbor_region_view["pendingConnections"] + changes
+					neighbor.write_SC4ReadRegionalCity(temp_filename)
 
 				# Never replace a savegame with one that can't be read
 				with SC4Savegame(temp_filename, error_callback=show_error) as neighbor:
-					if neighbor.read_region_view() is None:
+					if neighbor.get_SC4ReadRegionalCity()["neighborDeals"] is None:
 						raise ServerException("The synced savegame can't be read.")
 
 				# Keep a backup, like for pushed savegames, then replace it
@@ -2843,7 +2776,7 @@ class FileTablesManager(th.Thread):
 
 		try:
 
-			while (not sc4mp_server_running):
+			while (not sc4mp_server_running and not sc4mp_server_stopped):
 
 				time.sleep(SC4MP_DELAY)
 
@@ -2922,8 +2855,6 @@ class FileTablesManager(th.Thread):
 			filetable.append((checksum, stat.st_size, relpath))
 		self.checksums[kind] = checksums
 		self.filetables[rootpath] = filetable
-
-		#print(self.filetables[path])
 
 		print("- done.")
 
@@ -3031,6 +2962,9 @@ class RequestHandler(BaseRequestHandler):
 		# Set by `res_save()`, so its temporary files can be purged if the save is rejected
 		self.save_id = None
 
+		# Whether it's still waiting for the request, so the connection can be closed when the server stops
+		self.waiting = True
+
 
 	def run(self):
 
@@ -3043,6 +2977,7 @@ class RequestHandler(BaseRequestHandler):
 			try:
 
 				self.recv_request()
+				self.waiting = False
 
 				# Not pings, which every launcher sends every few seconds, so they'd flood the log
 				if self.command != "Ping":
@@ -3068,11 +3003,14 @@ class RequestHandler(BaseRequestHandler):
 
 				self.c.close()	# also when the request failed, so the launcher isn't left waiting for its timeout
 
-			sc4mp_request_threads -= 1
-
 		except Exception as e:
 
 			fatal_error(e)
+
+		finally:
+
+			with sc4mp_request_threads_lock:
+				sc4mp_request_threads -= 1
 
 
 	def authenticate(self):
@@ -3869,7 +3807,7 @@ class ServerList(th.Thread):
 		try:
 
 			# Wait until the server starts
-			while not sc4mp_server_running:
+			while not sc4mp_server_running and not sc4mp_server_stopped:
 				time.sleep(SC4MP_DELAY)
 
 			set_thread_name("SLThread", enumerate=False)
@@ -4029,14 +3967,6 @@ class SystemTrayIconManager(th.Thread):
 		Item = pystray.MenuItem
 		Icon = pystray.Icon
 
-		# details = []
-		# for section in sc4mp_config.data.keys():
-		# 	details += [Item(section, None, enabled=False)]
-		# 	for key, value in sc4mp_config.data[section].items():
-		# 		details += [Item(f"{key}: {value}", None, enabled=False)]
-		# 	details += [Item("", None, enabled=False)]
-		# details.pop(-1)
-
 		self.server_name = sc4mp_config['INFO']['server_name']
 
 		address = "localhost"
@@ -4044,8 +3974,6 @@ class SystemTrayIconManager(th.Thread):
 			public_address = get_public_ip_address(timeout=5)
 			if public_address:
 				address = public_address
-
-		port = sc4mp_config["NETWORK"]['port']
 
 		if address == "localhost":
 			connect = Item("Connect", lambda: self.connect("localhost"))
