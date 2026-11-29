@@ -1,0 +1,46 @@
+name: Tests
+
+# Run the tests (see tests/harness.py) on every pull request, and after each push to main and feature
+on:
+  pull_request:
+  push:
+    branches: [main, feature]
+
+# A new push to a pull request or branch replaces the run that's still going for it
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+# The tests need no secrets and change nothing on GitHub
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+
+    # Both systems finish, so a failure on one still shows whether the other one passes.
+    # Not ubuntu-latest: Ubuntu 24.04 is the newest one that setup-python has Python 3.8 for
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # The Python version the server is written for (see CONTRIBUTING.md)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.8"
+
+      # Catches syntax newer than that version, also in the files the tests don't run
+      - name: Check the code compiles
+        run: python -m compileall -q .
+
+      # No modules to install: the server runs without the ones in requirements.txt, and the tests only use the standard library
+      - name: Run the tests
+        timeout-minutes: 10
+        run: python -m unittest discover tests -v
