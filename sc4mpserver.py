@@ -2424,9 +2424,10 @@ class RegionsManager(th.Thread):
 									if not os.path.exists(backup_directory):
 										os.makedirs(backup_directory)
 									while (sc4mp_config["BACKUPS"]["max_savegame_backups"] is not None and len(os.listdir(backup_directory)) > sc4mp_config["BACKUPS"]["max_savegame_backups"]):
-										delete_filename = random.choice(os.listdir(backup_directory))
+										# Delete the oldest backup (they're named by the time they were made, so the first by name), but never the reset savegame
+										delete_filename = min(os.listdir(backup_directory))
 										if delete_filename == "reset.sc4":
-											continue
+											break
 										os.remove(os.path.join(backup_directory, delete_filename))
 									destination = os.path.join(backup_directory, datetime.now().strftime("%Y%m%d%H%M%S") + ".sc4")
 									shutil.copy(filename, destination)
