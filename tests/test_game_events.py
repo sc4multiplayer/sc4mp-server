@@ -1,4 +1,4 @@
-"""Nuclear meltdowns: a player's launcher reports one in their own city, and every other player is told."""
+"""In-game events (eg. nuclear meltdowns): a player's launcher reports one in their own city, and every other player is told."""
 
 import unittest
 
@@ -6,7 +6,7 @@ import harness
 from core.networking import RefusedException
 
 
-class MeltdownTest(harness.ServerTestCase):
+class GameEventTest(harness.ServerTestCase):
 
 
 	def found(self, user_id, x, y, city, mayor):
@@ -24,7 +24,7 @@ class MeltdownTest(harness.ServerTestCase):
 		self.addCleanup(listener.close)
 
 		with self.server.connect("meltdown-ann") as s:
-			s.meltdown("Glowville")
+			s.game_event("nuclear_meltdown", "Glowville")
 
 		event = listener.wait_for("nuclear_meltdown", city="Glowville")
 		self.assertEqual(event["name"], "Ann")
@@ -41,8 +41,8 @@ class MeltdownTest(harness.ServerTestCase):
 		# Once every few minutes per player, at most
 		with self.assertRaises(RefusedException) as refusal:
 			with self.server.connect("meltdown-ann") as s:
-				s.meltdown("Glowville")
-		self.assertEqual(str(refusal.exception), "A nuclear meltdown was just reported.")
+				s.game_event("nuclear_meltdown", "Glowville")
+		self.assertEqual(str(refusal.exception), "That was just reported.")
 
 
 	def test_only_own_cities(self):
@@ -51,8 +51,18 @@ class MeltdownTest(harness.ServerTestCase):
 
 		with self.assertRaises(RefusedException) as refusal:
 			with self.server.connect("meltdown-mallory") as s:
-				s.meltdown("Bobtown")
+				s.game_event("nuclear_meltdown", "Bobtown")
 		self.assertEqual(str(refusal.exception), "That isn't one of your cities.")
+
+
+	def test_unknown_event(self):
+
+		self.found("meltdown-carol", 8, 0, "Carolton", "Carol")
+
+		with self.assertRaises(RefusedException) as refusal:
+			with self.server.connect("meltdown-carol") as s:
+				s.game_event("alien_invasion", "Carolton")
+		self.assertEqual(str(refusal.exception), "Unknown in-game event.")
 
 
 if __name__ == "__main__":
