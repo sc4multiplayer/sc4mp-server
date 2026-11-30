@@ -2796,6 +2796,10 @@ class RequestHandler(BaseRequestHandler):
 		# Get data entry that matches ip
 		client_entry = clients_data[user_ip]
 
+		# Close connection and throw error if the user is banned, before they're added to the databases
+		if ((sc4mp_users_database_manager.get(user_id) or {}).get("ban") or client_entry["ban"]): #TODO check for client bans in server loop
+			self.error("You are banned from this server.")
+
 		# Check if the client has exceeded the user limit
 		if user_id not in client_entry["users"]:
 			if (sc4mp_config["SECURITY"]["max_ip_users"] is None or len(client_entry["users"]) < sc4mp_config["SECURITY"]["max_ip_users"]):
@@ -2815,10 +2819,6 @@ class RequestHandler(BaseRequestHandler):
 		user_entry.setdefault("ban", False)
 		user_entry.setdefault("first_contact", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
 
-		# Close connection and throw error if the user is banned
-		if (user_entry["ban"] or client_entry["ban"]): #TODO check for client bans in server loop
-			self.error("You are banned from this server.")
-		
 		# Log the time
 		user_entry["last_contact"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
