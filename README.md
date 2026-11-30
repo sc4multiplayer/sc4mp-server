@@ -112,6 +112,7 @@ Retrieves general server information.
   "godmode_filter": <bool>,
   "chat_enabled": <bool>,
   "guest_chat": <bool>,
+  "reports_enabled": <bool>,
   "time": "YYYY-MM-DD HH:MM:SS"
 }
 ```

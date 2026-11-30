@@ -51,6 +51,30 @@ class ReportTest(harness.ServerTestCase):
 		self.assertEqual(str(refusal.exception), "You've sent too many reports. Try again later.")
 
 
+	def test_reports_header(self):
+
+		# Launchers only offer reporting when the server's info says it takes reports
+		self.assertIs(self.server.info["reports_enabled"], True)
+
+
+class ReportsDisabledTest(harness.ServerTestCase):
+	"""Reports are sent through the chat, so a server with chat turned off doesn't take them."""
+
+	server_config = {
+		"CHAT": {
+			"chat_enabled": False,
+		},
+	}
+
+
+	def test_reports_header(self):
+
+		self.assertIs(self.server.info["reports_enabled"], False)
+		with self.assertRaises(RefusedException) as refusal:
+			self.server.chat("report-dave", "/report Bob was rude")
+		self.assertEqual(str(refusal.exception), "Chat is disabled on this server.")
+
+
 class MuteTest(harness.ServerTestCase):
 	"""Muting a player, by editing `users.json` before the server starts."""
 
