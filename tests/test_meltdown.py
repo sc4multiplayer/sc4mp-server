@@ -32,6 +32,12 @@ class MeltdownTest(harness.ServerTestCase):
 		self.assertEqual(event["user_id"], harness.hash_user_id("meltdown-ann"))
 		self.assertNotIn("history", event)
 
+		# Not in the chat history, which players who join later get
+		latecomer = self.server.subscribe("meltdown-latecomer")
+		self.addCleanup(latecomer.close)
+		with self.assertRaises(AssertionError):
+			latecomer.wait_for("nuclear_meltdown", timeout=3)
+
 		# Once every few minutes per player, at most
 		with self.assertRaises(RefusedException) as refusal:
 			with self.server.connect("meltdown-ann") as s:
