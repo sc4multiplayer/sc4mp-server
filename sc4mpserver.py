@@ -73,6 +73,7 @@ SC4MP_CHAT_MAX_LENGTH = 500
 SC4MP_CHAT_NAME_MAX_LENGTH = 50	# characters of a mayor name shown in chat
 SC4MP_CHAT_RATE = (5, 5)	# players can send this many chat messages in this many seconds
 SC4MP_STOP_TIMEOUT = 30	# seconds to wait for a running server to stop before ending it by force
+SC4MP_RESTORE_TIMEOUT = 300	# seconds to wait for a running server to restore a city (it may be exporting the regions first)
 SC4MP_UPDATE_CHECK_INTERVAL = 6 * 3600	# seconds between update checks while the server runs
 SC4MP_UPDATE_IDLE_TIME = 30 * 60	# seconds since the last city was saved before an update is installed
 
@@ -198,6 +199,17 @@ def main():
 			restore(args.restore)
 			return
 
+		# --list-backups argument
+		if args.list_backups:
+			list_backups(*args.list_backups)
+			return
+
+		# --restore-city argument
+		if args.restore_city:
+			if not restore_city(*args.restore_city):
+				sys.exit(1)
+			return
+
 		# -p / --prep argument
 		global sc4mp_nostart
 		if args.prep is True:
@@ -259,6 +271,10 @@ def parse_args() -> Namespace:
 	parser.add_argument("-u", "--force-update", help="force update at startup (Windows-only)", action="store_true")
 
 	parser.add_argument("-r", "--restore", help="restore the server to the specified backup")
+
+	parser.add_argument("--list-backups", help="list the savegame backups of the city at a tile", nargs=3, metavar=("REGION", "X", "Y"))
+
+	parser.add_argument("--restore-city", help="restore the city at a tile from one of its savegame backups, on the server running from the specified server path", nargs=4, metavar=("REGION", "X", "Y", "BACKUP"))
 
 	parser.add_argument("-v", "--verbose",
 					 help="increase stdout/log verbosity",
@@ -828,6 +844,83 @@ def sleep_while_running(seconds):
 def report(message, obj=None, msg_type="INFO", ): #TODO do this in the logger to make sure output prints correctly
 	
 	print("[" + msg_type + "] " + message)
+
+
+def get_city_restores_path():
+	"""The folder where `restore_city` asks the server running from `sc4mp_server_path` to restore a city (see `RegionsManager.check_restore_requests`)."""
+
+	return os.path.join(sc4mp_server_path, "_Temp", "city_restores")
+
+
+def list_backups(region, x, y):
+	"""Prints the savegame backups of the city at a tile (`--list-backups`), newest first, to pass to `--restore-city`."""
+
+	try:
+		coords = f"{int(x)}_{int(y)}"
+	except ValueError:
+		print("[ERROR] The tile's coordinates must be numbers.")
+		return
+
+	region = sanitize_directory_name(region)
+	region_path = os.path.join(sc4mp_server_path, "Regions", region)
+	backup_directory = os.path.join(region_path, "_Backups", coords)
+	if not os.path.isdir(backup_directory):
+		print(f"There are no savegame backups of {coords} in \"{region}\".")
+		return
+
+	# The backup that's the same as the current savegame
+	current_checksum = None
+	entry = load_json(os.path.join(region_path, "_Database", "region.json")).get(coords) or {}
+	if entry.get("filename") and os.path.isfile(os.path.join(region_path, entry["filename"])):
+		current_checksum = md5(os.path.join(region_path, entry["filename"]))
+
+	for filename in sorted(os.listdir(backup_directory), reverse=True):
+		path = os.path.join(backup_directory, filename)
+		line = f"{filename}  {os.path.getsize(path):,} bytes"
+		if filename == "reset.sc4":
+			line += "  (the region's original savegame)"
+		if md5(path) == current_checksum:
+			line += "  (current)"
+		print(line)
+
+
+def restore_city(region, x, y, backup):
+	"""Asks the server running from `sc4mp_server_path` to restore the city at a tile from one of its savegame backups (`--restore-city`), waits for it and prints the result. Returns whether it was restored."""
+
+	try:
+		x = int(x)
+		y = int(y)
+	except ValueError:
+		print("[ERROR] The tile's coordinates must be numbers.")
+		return False
+
+	# The running server picks up the request (see `RegionsManager.check_restore_requests`), then writes the result next to it
+	requests_path = get_city_restores_path()
+	os.makedirs(requests_path, exist_ok=True)
+	request_id = datetime.now().strftime("%Y%m%d%H%M%S") + "_" + os.urandom(4).hex()
+	request_filename = os.path.join(requests_path, request_id + ".request.json")
+	result_filename = os.path.join(requests_path, request_id + ".result.json")
+	update_json(request_filename, {"region": region, "x": x, "y": y, "backup": backup})
+
+	print(f"Waiting for the server running from \"{sc4mp_server_path}\" to restore {x}_{y} in \"{region}\" from \"{backup}\"...")
+	deadline = time.time() + SC4MP_RESTORE_TIMEOUT
+	while not os.path.exists(result_filename):
+		if time.time() > deadline:
+			if os.path.exists(request_filename):
+				os.unlink(request_filename)
+				print("[ERROR] The server didn't pick up the request. Is it running from this server path?")
+			else:
+				print("[ERROR] The server picked up the request, but didn't finish it in time. Its log says whether the city was restored.")
+			return False
+		time.sleep(SC4MP_DELAY)
+
+	result = load_json(result_filename).get("result")
+	os.unlink(result_filename)
+	if result != "ok":
+		print(f"[ERROR] {result}")
+		return False
+	print("Restored.")
+	return True
 
 
 def update_config_constants(config):
@@ -2195,6 +2288,7 @@ class RegionsManager(th.Thread):
 		self.tasks = []
 		self.outputs = {}
 		self.claims = {}	# accepted save pushes that founded or took over a city, by save ID
+		self.restores = {}	# cities being restored from their savegame backups, by save ID (see `check_restore_requests`)
 		#self.lastmtime = self.get_mtime()
 
 
@@ -2370,7 +2464,8 @@ class RegionsManager(th.Thread):
 									founded = savegameModeFlag != 0 and not entry.get("gamemode") and not entry.get("mayor_name")
 									entry["filename"] = new_filename
 									entry["owner"] = user_id
-									entry["modified"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+									if save_id not in self.restores:	# a restore keeps the claim as it was, so it doesn't extend it
+										entry["modified"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 									entry["reclaimed"] = reclaimed or entry.get("reclaimed", False)
 									if reclaimed:
 										entry["last_mayor_name"] = entry.get("mayor_name", None)
@@ -2396,7 +2491,10 @@ class RegionsManager(th.Thread):
 										}
 									self.outputs[save_id] = "ok"
 
-									# Push channel event
+									# Push channel event (for a restore, to the owner too, since their copy of the city is replaced as well)
+									exclude = [user_id]
+									if save_id in self.restores:
+										exclude = []
 									sc4mp_event_channel.push(
 										'save', {
 											'user_id': user_id,
@@ -2405,7 +2503,7 @@ class RegionsManager(th.Thread):
 											'coords': (savegameX, savegameY),
 											'filename': entry['filename']
 										},
-										exclude=[user_id]
+										exclude=exclude
 									)
 
 							except Exception as e:
@@ -2424,6 +2522,12 @@ class RegionsManager(th.Thread):
 							report("- done.", self)
 
 						else:
+
+							# Restore cities from their savegame backups as requested (before the outputs are cleaned up, since the restores' results are read from them)
+							try:
+								self.check_restore_requests()
+							except Exception as e:
+								show_error(e)
 
 							# Clean up inbound temporary files and outputs
 							try:
@@ -2486,6 +2590,122 @@ class RegionsManager(th.Thread):
 	def get_mtime(self):
 
 		return os.path.getmtime(os.path.join(sc4mp_server_path, "Regions"))
+
+
+	def check_restore_requests(self):
+		"""Writes the results of the restores that were processed, and starts the ones `restore_city` requested since (`_Temp/city_restores/<id>.request.json`)."""
+
+		requests_path = get_city_restores_path()
+
+		# Restores that were processed
+		for save_id, restore in list(self.restores.items()):
+			if save_id not in self.outputs:
+				continue
+			result = self.outputs[save_id]
+			if result == "ok" and restore["current_filename"] is not None:
+				self.keep_backup(restore["current_filename"], restore["backup_directory"])
+			report(f"Restore of {restore['coords']} in \"{restore['region']}\" from \"{restore['backup']}\": {result}", self)
+			update_json(os.path.join(requests_path, restore["request_id"] + ".result.json"), {"result": result})
+			self.restores.pop(save_id)
+
+		# New requests
+		if not os.path.isdir(requests_path):
+			return
+		for filename in os.listdir(requests_path):
+			if not filename.endswith(".request.json"):
+				continue
+			request_id = filename[:-len(".request.json")]
+			path = os.path.join(requests_path, filename)
+			try:
+				request = load_json(path)
+				os.unlink(path)	# so `restore_city` knows it was picked up
+				self.start_restore(request_id, request)
+			except ServerException as e:
+				report(f"Unable to restore a city: {e}", self, "WARNING")
+				update_json(os.path.join(requests_path, request_id + ".result.json"), {"result": str(e)})
+			except Exception as e:
+				show_error(e)
+				update_json(os.path.join(requests_path, request_id + ".result.json"), {"result": "Unexpected server-side error."})
+
+
+	def keep_backup(self, filename, backup_directory):
+		"""Copies a savegame a restore replaced to the tile's backups, unless one of them is the same already. It usually is, since every pushed savegame is backed up, but
+		that backup may have been deleted, or replaced by the restored savegame's own backup when both were made in the same second. Named by when it was saved, like the
+		other backups."""
+
+		checksum = md5(filename)
+		for backup_filename in os.listdir(backup_directory):
+			if md5(os.path.join(backup_directory, backup_filename)) == checksum:
+				return
+
+		modified = datetime.fromtimestamp(os.path.getmtime(filename))
+		destination = os.path.join(backup_directory, modified.strftime("%Y%m%d%H%M%S") + ".sc4")
+		while os.path.exists(destination):
+			modified += timedelta(seconds=1)
+			destination = os.path.join(backup_directory, modified.strftime("%Y%m%d%H%M%S") + ".sc4")
+		shutil.copy2(filename, destination)
+
+
+	def start_restore(self, request_id, request):
+		"""Passes a savegame backup to the regions manager as a save task of the tile's owner, so the restore goes through the same checks and updates (the region database, the regions export and the `save` event) as a save push."""
+
+		region = sanitize_directory_name(str(request.get("region", "")))
+		coords = f"{int(request.get('x'))}_{int(request.get('y'))}"
+		backup = str(request.get("backup", ""))
+
+		region_path = os.path.join(sc4mp_server_path, "Regions", region)
+		if not region or not os.path.isdir(region_path):
+			raise ServerException(f"There's no region \"{region}\".")
+
+		entry = self.load_json(os.path.join(region_path, "_Database", "region.json")).get(coords)
+		if not entry or not entry.get("filename"):
+			raise ServerException(f"There's no city at {coords} in \"{region}\".")
+
+		# Only the backups of pushed savegames, since restoring the original savegame (`reset.sc4`) would also have to reset the claim
+		backup_directory = os.path.join(region_path, "_Backups", coords)
+		if not re.fullmatch(r"[0-9]{14}\.sc4", backup) or not os.path.isfile(os.path.join(backup_directory, backup)):
+			raise ServerException(f"There's no savegame backup \"{backup}\" of {coords} in \"{region}\". See `--list-backups`.")
+
+		# Like the files of a save push (see `RequestHandler.res_save`), so they're cleaned up the same way
+		save_id = sanitize_directory_name(datetime.now().strftime("%Y%m%d%H%M%S") + "_restore_" + os.urandom(4).hex())
+		save_path = os.path.join(sc4mp_server_path, "_Temp", "inbound", save_id)
+		try:
+
+			os.makedirs(os.path.join(save_path, region))
+			filename = os.path.join(save_path, region, "0.sc4")
+			shutil.copy(os.path.join(backup_directory, backup), filename)
+
+			# A copy of the savegame it replaces, to keep as a backup once it's restored (see `keep_backup`)
+			current_filename = None
+			previous_filename = os.path.join(region_path, entry["filename"])
+			if os.path.isfile(previous_filename):
+				current_filename = os.path.join(save_path, "current.sc4")
+				shutil.copy2(previous_filename, current_filename)
+
+			savegame = SC4Savegame(filename, error_callback=show_error)
+			try:
+				savegame.get_SC4ReadRegionalCity()
+				if f"{savegame.SC4ReadRegionalCity['tileXLocation']}_{savegame.SC4ReadRegionalCity['tileYLocation']}" != coords:
+					raise ServerException(f"The savegame backup \"{backup}\" isn't of {coords}.")
+			except Exception:
+				savegame.close()
+				raise
+
+		except Exception:
+			shutil.rmtree(save_path, ignore_errors=True)
+			raise
+
+		report(f"Restoring {coords} in \"{region}\" from \"{backup}\"...", self)
+
+		self.restores[save_id] = {
+			"request_id": request_id,
+			"region": region,
+			"coords": coords,
+			"backup": backup,
+			"backup_directory": backup_directory,
+			"current_filename": current_filename,
+		}
+		self.tasks.append((save_id, entry.get("owner"), region, savegame))
 			
 
 class FileTablesManager(th.Thread):
