@@ -2551,7 +2551,7 @@ class RegionsManager(th.Thread):
 
 
 	def get_backup_to_delete(self, backup_directory):
-		"""Returns the savegame backup to delete when there are too many, so the ones kept stay spread over the city's history: never the newest, the oldest or the reset savegame, but the one made closest in time to the backups before and after it. With only one or two backups, the oldest. `None` if there's none to delete."""
+		"""Returns the savegame backup to delete when there are too many, so the ones kept are spread logarithmically over the city's history (close together recently, further apart the older they are): never the newest, the oldest or the reset savegame, but the one whose neighbours are closest together for its age. With only one or two backups, the oldest. `None` if there's none to delete."""
 
 		# The backups, oldest first (they're named by the time they were made)
 		backups = []
@@ -2566,11 +2566,12 @@ class RegionsManager(th.Thread):
 		if len(backups) <= 2:
 			return backups[0][1]
 
-		# The backup whose neighbours are closest together, so deleting it leaves the smallest gap
+		# The gap deleting a backup would leave, compared with how old it is, so the gaps kept grow with age
+		newest_time = backups[-1][0]
 		delete_filename = None
 		smallest_gap = None
 		for index in range(1, len(backups) - 1):
-			gap = backups[index + 1][0] - backups[index - 1][0]
+			gap = (backups[index + 1][0] - backups[index - 1][0]) / (newest_time - backups[index][0])
 			if smallest_gap is None or gap < smallest_gap:
 				smallest_gap = gap
 				delete_filename = backups[index][1]
