@@ -867,6 +867,17 @@ def restore(filename):
 			directory, filename = os.path.split(os.path.abspath(path))
 			files_entry = data["files"]
 			for original_filename, file_entry in files_entry.items():
+				# Absolute paths (from servers run with an absolute `-s` path) would replace the files themselves, so they're restored by their path relative to the server folder
+				if os.path.isabs(original_filename):
+					server_directory = os.path.abspath(sc4mp_server_path)
+					try:
+						inside = os.path.normcase(os.path.commonpath([server_directory, os.path.abspath(original_filename)])) == os.path.normcase(server_directory)
+					except ValueError:
+						inside = False	# eg. on another drive
+					if not inside:
+						print(f"[ERROR] Skipping \"{original_filename}\", since it's outside the server folder.")
+						continue
+					original_filename = os.path.relpath(os.path.abspath(original_filename), server_directory)
 				hashcode = file_entry["hashcode"]
 				size = file_entry["size"]
 				data_filename = os.path.join(directory, "data", hashcode + "_" + str(size))
