@@ -1186,6 +1186,7 @@ class Server(th.Thread):
 		# Set values
 		client_entry.setdefault("users", [])
 		client_entry.setdefault("ban", False)
+		client_entry.setdefault("mute", False)	# so the host can find it to mute them (see `get_mute_end`)
 		client_entry.setdefault("first_contact", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
 		client_entry["last_contact"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -2816,6 +2817,7 @@ class RequestHandler(BaseRequestHandler):
 		user_entry.setdefault("clients", [])
 		user_entry.setdefault("mayors", [])
 		user_entry.setdefault("ban", False)
+		user_entry.setdefault("mute", False)	# so the host can find it to mute them (see `get_mute_end`)
 		user_entry.setdefault("first_contact", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
 
 		# Close connection and throw error if the user is banned
