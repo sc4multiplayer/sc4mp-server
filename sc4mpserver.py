@@ -3307,7 +3307,7 @@ class RequestHandler(BaseRequestHandler):
 
 
 	def res_meltdown(self):
-		"""A nuclear power plant exploded in one of the player's cities (the launcher heard it from the SC4MP DLL). Every other player is told, in chat and, with the SC4MP DLL, by an angry environment advisor in their open city."""
+		"""A nuclear power plant exploded in one of the player's cities (the launcher heard it from the SC4MP DLL). Every player online is told, and with the SC4MP DLL, the others get an angry environment advisor in their open city."""
 
 		if self.guest:
 			self.error("Guests can't report nuclear meltdowns.")
@@ -3342,7 +3342,7 @@ class RequestHandler(BaseRequestHandler):
 		city = self.filter_chat(self.clean_chat_text(city, SC4MP_CHAT_MAX_LENGTH)) or "a city"
 		report(f"{name} ({self.user_id[:8]})'s nuclear power plant exploded in {city} in {region}.")
 
-		self.push_chat_event('nuclear_meltdown', {
+		sc4mp_event_channel.push('nuclear_meltdown', {	# not in chat, nor its history: it's for the other players' games, right away
 			'user_id': self.user_id,
 			'name': name,
 			'city': city,
