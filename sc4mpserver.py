@@ -1620,7 +1620,7 @@ class Server(th.Thread):
 
 		# Users database manager
 		global sc4mp_users_database_manager
-		sc4mp_users_database_manager = DatabaseManager(os.path.join(sc4mp_server_path, "_Database", "users.json"))
+		sc4mp_users_database_manager = UsersDatabaseManager(os.path.join(sc4mp_server_path, "_Database", "users.json"))
 		sc4mp_users_database_manager.start()
 
 		# Clients database manager
@@ -2179,6 +2179,66 @@ class DatabaseManager(th.Thread, Database):
 		except Exception as e:
 
 			fatal_error(e)
+
+
+class UsersDatabaseManager(DatabaseManager):
+	"""The users database, with an index of the hash of each user's ID and token, so `res_user_id` doesn't have to hash every user."""
+
+
+	def __init__(self, filename):
+
+		super().__init__(filename)
+
+		# Hash of user ID + token -> user ID, for the users that have a token
+		self._token_hashes = {}
+		for user_id, entry in self._data.items():
+			try:
+				self._token_hashes[self._token_hash(user_id, entry["token"])] = user_id
+			except Exception:
+				pass
+
+
+	@staticmethod
+	def _token_hash(user_id, token):
+		return hashlib.sha256((user_id + token).encode()).hexdigest()
+
+
+	def get_user_id(self, token_hash):
+		"""Returns the ID of the user whose ID and token have this hash, or `None` if there's none."""
+
+		with self._lock:
+			user_id = self._token_hashes.get(token_hash)
+			if user_id is None:
+				return None
+
+			# Checked again, in case the entry was changed or removed since
+			try:
+				if self._token_hash(user_id, self._data[user_id]["token"]) == token_hash:
+					return user_id
+			except Exception:
+				pass
+			return None
+
+
+	def set_token(self, user_id, token):
+		"""Sets a user's token, and the index with it."""
+
+		with self._lock:
+			entry = self._data.get(user_id, {})
+			if entry is None:
+				entry = {}
+			self._data[user_id] = entry
+
+			# The old token can't be used anymore
+			try:
+				old_token_hash = self._token_hash(user_id, entry["token"])
+				if self._token_hashes.get(old_token_hash) == user_id:
+					self._token_hashes.pop(old_token_hash)
+			except Exception:
+				pass
+
+			entry["token"] = token
+			self._token_hashes[self._token_hash(user_id, token)] = user_id
 
 
 class RegionsManager(th.Thread):
@@ -2844,20 +2904,14 @@ class RequestHandler(BaseRequestHandler):
 
 		in_hash = self.get_header('hash', str)
 
-		# Get database
-		data = sc4mp_users_database_manager
-
 		# Get the user_id that matches the hash
+		user_id = sc4mp_users_database_manager.get_user_id(in_hash)
+
+		# Not for banned users
 		found = False
-		user_id = None
-		for user_id in data:
-			try:
-				token = data[user_id]["token"]
-				if hashlib.sha256((user_id + token).encode()).hexdigest() == in_hash:
-					found = True
-					break
-			except Exception:
-				pass
+		if user_id is not None:
+			if not (sc4mp_users_database_manager.get(user_id) or {}).get("ban"):
+				found = True
 
 		# Send it if found, otherwise return failure
 		if found:
@@ -2872,18 +2926,8 @@ class RequestHandler(BaseRequestHandler):
 
 		token = ''.join(random.SystemRandom().choice(string.ascii_letters + string.digits) for i in range(32))
 
-		# Get database
-		data = sc4mp_users_database_manager
-
-		# Get database entry for user
-		key = user_id
-		entry = data.get(key, {})
-		if entry is None:
-			entry = {}
-		data[key] = entry
-
 		# Set token in database entry
-		entry["token"] = token
+		sc4mp_users_database_manager.set_token(user_id, token)
 
 		# Send token
 		self.respond(token=token)

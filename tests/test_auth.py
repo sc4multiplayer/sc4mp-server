@@ -1,6 +1,7 @@
 """Logging in: tokens, passwords and guests."""
 
 import hashlib
+import json
 import unittest
 
 import harness
@@ -31,6 +32,55 @@ class TokenTest(harness.ServerTestCase):
 			return self.server.json("_Database", "users.json").get(hashed_user_id, {}).get("token")
 
 		self.assertEqual(harness.wait_for(saved_token), token)
+
+
+	def test_new_token(self):
+
+		user_id = "new-token-user"
+		hashed_user_id = harness.hash_user_id(user_id)
+
+		with self.server.connect(user_id) as s:
+			old_token = s.token(user_id)
+		with self.server.connect(user_id) as s:
+			new_token = s.token(user_id)
+
+		# Only the newest token is known
+		old_proof = hashlib.sha256((hashed_user_id + old_token).encode()).hexdigest()
+		new_proof = hashlib.sha256((hashed_user_id + new_token).encode()).hexdigest()
+		with self.server.connect() as s:
+			self.assertIsNone(s.user_id(old_proof))
+		with self.server.connect() as s:
+			self.assertEqual(s.user_id(new_proof), hashed_user_id)
+
+
+class SavedTokenTest(harness.ServerTestCase):
+
+	TOKEN = "a" * 32
+	SAVED_USER_ID = harness.hash_user_id("saved-user")
+	BANNED_USER_ID = harness.hash_user_id("banned-user")
+
+	# Users from before the server started
+	server_files = {
+		"_Database/users.json": json.dumps({
+			SAVED_USER_ID: {"token": TOKEN},
+			BANNED_USER_ID: {"token": TOKEN, "ban": True},
+			harness.hash_user_id("no-token-user"): {},
+		}),
+	}
+
+
+	def test_saved_token(self):
+
+		proof = hashlib.sha256((self.SAVED_USER_ID + self.TOKEN).encode()).hexdigest()
+		with self.server.connect() as s:
+			self.assertEqual(s.user_id(proof), self.SAVED_USER_ID)
+
+
+	def test_banned_user(self):
+
+		proof = hashlib.sha256((self.BANNED_USER_ID + self.TOKEN).encode()).hexdigest()
+		with self.server.connect() as s:
+			self.assertIsNone(s.user_id(proof))
 
 
 class PasswordTest(harness.ServerTestCase):

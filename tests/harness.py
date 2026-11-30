@@ -173,6 +173,7 @@ class ServerProcess:
 
 		self.path.mkdir()
 		for name, text in (files or {}).items():
+			(self.path / name).parent.mkdir(parents=True, exist_ok=True)	# eg. for `_Database/users.json`
 			(self.path / name).write_text(text, encoding="utf-8")
 
 
