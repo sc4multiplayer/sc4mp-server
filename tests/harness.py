@@ -29,6 +29,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zlib
 from pathlib import Path
 
 REPOSITORY_PATH = Path(__file__).resolve().parent.parent
@@ -51,6 +52,7 @@ LOG_HEADING = "The end of the server's log"
 REGION_VIEW_SUBFILE = "ca027edb"
 DATE_SUBFILE = "2990c1e5"
 BUDGET_SUBFILE = "e990be01"
+REGION_VIEW_IMAGE_SUBFILE = "8a2482b9"	# a PNG of the city in the region view, not compressed
 
 # The one of the server's default regions (`resources/Regions.zip`) that has savegames: 6 by 6 large cities, each 4 tiles wide
 DEFAULT_REGION = "Hills"
@@ -422,12 +424,12 @@ class ServerTestCase(unittest.TestCase):
 		return directory
 
 
-def make_savegame(template, destination, x=None, y=None, mode=1, city=None, mayor=None, date=1):
+def make_savegame(template, destination, x=None, y=None, mode=1, city=None, mayor=None, date=1, images=()):
 	"""Writes a small savegame like `template` (any savegame), with the values the server and the launcher read from it changed.
 
 	`mode` is 1 for a city the player established and 0 for an empty tile. `date` is any number: a different one changes the simulation date subfile, as the game does when the player saves after playing on. `None` keeps a value as it is in `template`.
 
-	Only the three subfiles the server and the launcher read are written (uncompressed), so the file is a few KB and isn't a savegame the game could open.
+	Only the three subfiles the server and the launcher read are written (uncompressed), so the file is a few KB and isn't a savegame the game could open. `images` are the data of region view images (see `png`) to add, which are stored as they are.
 	"""
 
 	# Reading a savegame prints a line, which would clutter the tests' output
@@ -455,16 +457,29 @@ def make_savegame(template, destination, x=None, y=None, mode=1, city=None, mayo
 		data = store_uncompressed(data)
 		index += bytes.fromhex(type_id)[::-1] + bytes(8) + struct.pack("<LL", HEADER_SIZE + len(body), len(data))
 		body += bytes(9) + data	# each subfile starts with 9 bytes the parser skips
+	for data in images:
+		index += bytes.fromhex(REGION_VIEW_IMAGE_SUBFILE)[::-1] + bytes(8) + struct.pack("<LL", HEADER_SIZE + len(body), len(data))
+		body += data
 
 	header = b"DBPF" + struct.pack("<LL", 1, 0) + bytes(12)	# identifier, version, reserved
 	header += struct.pack("<LL", 0, 0)	# dates created and modified
-	header += struct.pack("<LLLL", 7, len(subfiles), HEADER_SIZE + len(body), len(index))	# index version, entries, offset and size
+	header += struct.pack("<LLLL", 7, len(subfiles) + len(images), HEADER_SIZE + len(body), len(index))	# index version, entries, offset and size
 	header += bytes(16)	# no holes, index minor version
 	header += bytes(32)	# reserved
 
 	Path(destination).write_bytes(header + body + index)
 
 	return Path(destination)
+
+
+def png(width, height):
+	"""Returns a PNG of the given size (black, in grayscale), for region view images."""
+
+	def chunk(chunk_type, data):
+		return struct.pack(">L", len(data)) + chunk_type + data + struct.pack(">L", zlib.crc32(chunk_type + data))
+
+	rows = (b"\x00" + bytes(width)) * height	# each row starts with its filter type
+	return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">LLBBBBB", width, height, 8, 0, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
 
 
 def edit_region_view(data, x, y, mode, city, mayor):

@@ -512,6 +512,35 @@ def load_json(filename):
 		return {}
 
 
+def check_region_view_images(savegame: SC4Savegame):
+	"""Returns what's wrong with a savegame's region view images (the pictures of the city in the region view, which the API also shows), or `None` if they look right: PNGs as wide as the city's size makes them, as high as that with flat terrain, or up to 128 pixels more for each tile of its size with hills, and all the same size (#297). `get_SC4ReadRegionalCity` must be called first."""
+
+	size = savegame.SC4ReadRegionalCity["citySizeX"]
+	width = 128 * size + 2
+	min_height = 64 * size + 21
+	max_height = min_height + 128 * size
+
+	image_sizes = []
+	for entry in savegame.indexData:
+		if entry["typeID"] != "8a2482b9":
+			continue
+		savegame.file.seek(entry["offset"])	# not compressed, unlike the other subfiles
+		header = savegame.file.read(24)
+		if len(header) < 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
+			return "an image isn't a PNG"
+		image_sizes.append(struct.unpack(">LL", header[16:24]))
+
+	if len(image_sizes) == 0:
+		return "it has none"
+	if len(set(image_sizes)) > 1:
+		return "they aren't all the same size"
+	image_width, image_height = image_sizes[0]
+	if image_width != width or image_height < min_height or image_height > max_height:
+		return f"they're {image_width}x{image_height}, but a city of size {size} needs them {width} wide and {min_height} to {max_height} high"
+
+	return None
+
+
 def set_savegame_data(entry, savegame: SC4Savegame):
 	"""TODO entry values"""
 
@@ -548,6 +577,12 @@ def set_savegame_data(entry, savegame: SC4Savegame):
 	entry["population_density"] = round(entry["population"] / (entry["size"] * entry["size"]))
 	entry["residential_population_density"] = round(entry["residential_population"] / (entry["size"] * entry["size"]))
 	entry["total_funds"] = savegame.cSC4BudgetSimulator["totalFunds"]
+
+	# Flag cities whose region view images look wrong, without refusing them, so a player doesn't lose a city over its picture
+	problem = check_region_view_images(savegame)
+	entry["image_valid"] = problem is None
+	if problem is not None:
+		print(f"[WARNING] The region view images of \"{savegame.filename}\" look wrong: {problem}.")
 
 	# Log mayor name
 	if sc4mp_server_running:
