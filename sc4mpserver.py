@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import inspect
+import ipaddress
 import json
 import os
 import random
@@ -3580,7 +3581,10 @@ class ServerList(th.Thread):
 								except Exception:
 									old_server_id = None
 
-								if old_server_id == server_id:
+								if old_server_id == server_id and self.is_hostname_of(server, old_server):
+									print(f"[WARNING] - replacing the old server ({old_server[0]}:{old_server[1]}) with the new one ({server[0]}:{server[1]}), since it's the old one's hostname.")
+									self.servers[server_id] = {"host": server[0], "port": server[1]}
+								elif old_server_id == server_id:
 									print(f"[WARNING] - keeping the old server ({old_server[0]}:{old_server[1]}) and discarding the new one ({server[0]}:{server[1]}).")
 								else:
 									print(f"[WARNING] - keeping the new server ({server[0]}:{server[1]}) and discarding the old one ({old_server[0]}:{old_server[1]}).")
@@ -3626,6 +3630,35 @@ class ServerList(th.Thread):
 			raise ServerException("Server not found.") from e
 
 	
+	@staticmethod
+	def is_hostname_of(server, old_server):
+		"""Whether `server` is a hostname that resolves to the IP address of `old_server`, on the same port (eg. after a server sets its `domain`)."""
+
+		host, port = server
+		old_host, old_port = old_server
+
+		if port != old_port:
+			return False
+
+		# The old server has to be an IP address, and the new one a hostname
+		try:
+			ipaddress.ip_address(old_host)
+		except ValueError:
+			return False
+		try:
+			ipaddress.ip_address(host)
+			return False
+		except ValueError:
+			pass
+
+		try:
+			addresses = [info[4][0] for info in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)]
+		except (OSError, UnicodeError):
+			return False
+
+		return old_host in addresses
+
+
 	def request_server_id(self, server):
 		
 		SERVER_ID = 'server_id'
