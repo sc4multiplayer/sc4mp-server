@@ -69,6 +69,7 @@
                 <p><b>backup_server_on_startup:</b> when this setting is set to "True", the server will always backup when starting up. Set this value to "False" if you would like the server to backup only after the backup interval.</p>
                 <p><b>max_server_backup_days:</b> the maximum amount of days to keep server backups.</p>
 				<p><b>max_savegame_backups:</b> the maximum amount of backups to keep of one savegame in the region directory backups. Set the value to "None" for no limit.</p>
+				<p>Each region keeps the savegames pushed for each city in "Regions\[region]\_Backups\[x]_[y]". The original savegame ("reset.sc4") and the newest backup are plain savegames. Older backups are stored as their unique subfiles, since most of a savegame's subfiles are the same as in the previous save: each one is stored once in the "subfiles" folder as "[md5].z" (compressed with zlib), and each backup is a "[timestamp].json" file listing the parts of the savegame in order. The "--restore-savegame" option rebuilds one as a plain savegame. Backups made by older versions are converted a few at a time as cities are saved. The ".json" file has the md5 and size of the whole savegame ("md5" and "size") and its "parts": either {"md5": ..., "size": ...} for a part stored in the "subfiles" folder (its md5 and size before compression), or {"inline": ...} for a small part (up to 2048 bytes, base64-encoded). Writing the parts one after the other gives back the savegame byte for byte.</p>
 			<h3>Updates</h3>
 				<p><b>auto_update:</b> when this setting is set to "True", the server checks for a new release when it starts and every few hours while it runs, and installs it (while it runs, it waits until the server isn't in use first). Set this to "False" to update only when you choose to (with the "--force-update" option). Only the Windows executable updates itself.</p>
         <!--<h2>Managing your server</h2>
@@ -81,6 +82,7 @@
             <p><b>"-k" or "--skip-update" flag:</b> skips the update check at startup. The server still checks for updates every few hours while it runs, unless "auto_update" is set to "False".</p>
             <p><b>"-u" or "--force-update" flag:</b> downloads and installs the latest release at startup, even if "auto_update" is set to "False" (Windows only).</p>
             <p><b>"-r [path]" or "--restore [path]" option:</b> restores the files from a backup json file found at the specified path.</p>
+            <p><b>"--restore-savegame [region] [x_y] [backup]" option:</b> rebuilds a savegame backup of the city at a tile as a plain savegame in "_Backups\restores\savegames\[region]\[x_y]" (eg. "--restore-savegame Hills 0_4 20260101120000"). The backup is the name of a file in the city's backups folder, with or without its extension. Without one, the newest backup is used.</p>
             <p><b>"-p" or "--prep" flag:</b> runs the server executable without starting the server.</p>
             <p><b>"--version" flag:</b> shows the server's version.</p>
         <h2>Issues</h2>
