@@ -55,6 +55,28 @@ class GameEventTest(harness.ServerTestCase):
 		self.assertEqual(str(refusal.exception), "That isn't one of your cities.")
 
 
+	def test_disasters_reach_the_others(self):
+
+		self.found("disaster-dave", 12, 0, "Twisterton", "Dave")
+		listener = self.server.subscribe("disaster-listener")
+		self.addCleanup(listener.close)
+
+		with self.server.connect("disaster-dave") as s:
+			s.game_event("disaster_tornado", "Twisterton")
+
+		event = listener.wait_for("disaster_tornado", city="Twisterton")
+		self.assertEqual(event["name"], "Dave")
+		self.assertIn("'s city Twisterton was hit by a tornado in " + harness.DEFAULT_REGION, self.server.log())
+
+		# Each kind of disaster has its own limit, so another kind still gets through, but not the same one again
+		with self.server.connect("disaster-dave") as s:
+			s.game_event("disaster_fire", "Twisterton")
+		listener.wait_for("disaster_fire", city="Twisterton")
+		with self.assertRaises(RefusedException):
+			with self.server.connect("disaster-dave") as s:
+				s.game_event("disaster_tornado", "Twisterton")
+
+
 	def test_unknown_event(self):
 
 		self.found("meltdown-carol", 8, 0, "Carolton", "Carol")
