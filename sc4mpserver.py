@@ -706,7 +706,10 @@ def write_abandoned_savegame(source, destination):
 	if region_view_entry is None:
 		raise ServerException("No region view subfile.")
 	offset, size = struct.unpack_from("<2L", index, region_view_entry + entry_size - 8)
-	region_view = decompress_qfs(data[offset:offset + size])
+	with SC4Savegame(source, error_callback=show_error) as savegame:
+		region_view = bytearray(savegame.decompress_subfile("ca027edb").read())
+	if data[offset + 4:offset + 6] == b"\x10\xfb" and int.from_bytes(data[offset + 6:offset + 9], "big") != len(region_view):
+		raise ServerException("Invalid compressed region view subfile.")
 
 	# The mayor name is the last of three names after the city's values (see `SC4Savegame.get_SC4ReadRegionalCity`)
 	version = struct.unpack_from("<2H", region_view, 0)
@@ -758,54 +761,6 @@ def write_abandoned_savegame(source, destination):
 	data += index
 
 	Path(destination).write_bytes(data)
-
-
-def decompress_qfs(data):
-	"""Returns the data of a compressed DBPF subfile. Unlike `DBPF.decompress`, it stops where the compressed data ends."""
-
-	output = bytearray()
-	position = 9	# the compressed size, the 0x10fb signature and the uncompressed size
-	while position < len(data):
-		control = data[position]
-		if control >= 252:
-			plain = control & 3
-			output += data[position + 1:position + 1 + plain]
-			break
-		if control >= 224:
-			plain = ((control & 31) << 2) + 4
-			output += data[position + 1:position + 1 + plain]
-			position += 1 + plain
-			continue
-		if control >= 192:
-			byte1, byte2, byte3 = data[position + 1:position + 4]
-			plain = control & 3
-			copy = ((control & 12) << 6) + byte3 + 5
-			distance = ((control & 16) << 12) + (byte1 << 8) + byte2 + 1
-			position += 4
-		elif control >= 128:
-			byte1, byte2 = data[position + 1:position + 3]
-			plain = (byte1 & 192) >> 6
-			copy = (control & 63) + 4
-			distance = ((byte1 & 63) << 8) + byte2 + 1
-			position += 3
-		else:
-			byte1 = data[position + 1]
-			plain = control & 3
-			copy = ((control & 28) >> 2) + 3
-			distance = ((control & 96) << 3) + byte1 + 1
-			position += 2
-		output += data[position:position + plain]
-		position += plain
-		if distance > len(output):
-			raise ServerException("Invalid compressed data.")
-		for _ in range(copy):
-			output.append(output[-distance])
-
-	# The uncompressed size, if the data has the signature (the tests' savegames don't)
-	if data[4:6] == b"\x10\xfb" and int.from_bytes(data[6:9], "big") != len(output):
-		raise ServerException("Invalid compressed data.")
-
-	return output
 
 
 def export(export_type):
