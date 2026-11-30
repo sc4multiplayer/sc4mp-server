@@ -155,6 +155,8 @@ sc4mp_request_threads_lock = th.Lock()	# the count is changed by the accept loop
 sc4mp_system_tray_icon_manager = None
 sc4mp_last_save = None
 
+sc4mp_export_skipped = set()	# files left out of the regions export, so each is only logged once
+
 
 # Functions
 
@@ -699,15 +701,38 @@ def export(export_type):
 				pass	# eg. a new file, or links aren't supported, so it's copied
 		return shutil.copy2(source, destination_file)
 
+	# Only the files regions need are sent to players: each region's `region.ini`, `config.bmp`, savegames and database
+	def ignore_files(directory, names):
+		ignored = set(shutil.ignore_patterns('_Backups')(directory, names))
+		if export_type != "regions":
+			return ignored
+		parts = Path(os.path.relpath(directory, target)).parts
+		for name in names:
+			if name in ignored:
+				continue
+			path = os.path.join(directory, name)
+			if len(parts) == 0 and name.lower() == "downloads":
+				ignored.add(name)	# SC4 creates a `Downloads` folder that isn't a region
+				continue
+			if len(parts) == 0 and os.path.isdir(path):
+				continue
+			if len(parts) == 1 and os.path.isfile(path) and (name.lower() in ("region.ini", "config.bmp") or name.lower().endswith(".sc4")):
+				continue
+			if len(parts) == 1 and os.path.isdir(path) and name == "_Database":
+				continue
+			if len(parts) >= 2 and parts[1] == "_Database":
+				continue
+			ignored.add(name)
+			if path not in sc4mp_export_skipped:
+				sc4mp_export_skipped.add(path)
+				print(f"[WARNING] Not sending \"{path}\" to players, since regions only need their \"region.ini\", \"config.bmp\", savegames and \"_Database\" folder.")
+		return ignored
+
 	try:
-		shutil.copytree(target, destination, ignore=shutil.ignore_patterns('_Backups'), copy_function=copy_file) #, '_Database'))	
+		shutil.copytree(target, destination, ignore=ignore_files, copy_function=copy_file) #, '_Database'))	
 	except Exception:
 		shutil.rmtree(destination, ignore_errors=True)	# so an export that keeps failing doesn't leave a new folder each time it's retried
 		raise
-
-	# Don't send the `Downloads` folder to clients, since it isn't a region
-	if export_type == "regions":
-		shutil.rmtree(os.path.join(destination, "Downloads"), ignore_errors=True)
 
 	# Generate filetable
 	sc4mp_filetables_manager.generate(destination)
