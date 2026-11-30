@@ -39,7 +39,7 @@ except ImportError:
 from core.config import Config
 from core.database import Database
 from core.dbpf import SC4Savegame
-from core.events import EventChannel
+from core.events import EventChannel, GameEvent
 from core.networking import ClientSocket, ServerSocket, BaseRequestHandler, \
 	NetworkException, ConnectionClosedException, COMMAND_SUBSCRIBE, COMMAND_CHAT
 from core.util import *
@@ -72,7 +72,6 @@ SC4MP_FILESTREAM_TIMEOUT = 60	# seconds a launcher sending or receiving files ca
 SC4MP_CHAT_MAX_LENGTH = 500
 SC4MP_CHAT_NAME_MAX_LENGTH = 50	# characters of a mayor name shown in chat
 SC4MP_CHAT_RATE = (5, 5)	# players can send this many chat messages in this many seconds
-SC4MP_MELTDOWN_INTERVAL = 10 * 60	# seconds between the nuclear meltdowns a player can report, so a buggy or modified client can't flood everyone's games
 SC4MP_STOP_TIMEOUT = 30	# seconds to wait for a running server to stop before ending it by force
 SC4MP_UPDATE_CHECK_INTERVAL = 6 * 3600	# seconds between update checks while the server runs
 SC4MP_UPDATE_IDLE_TIME = 30 * 60	# seconds since the last city was saved before an update is installed
@@ -1752,11 +1751,11 @@ class Server(th.Thread):
 		sc4mp_event_channel = EventChannel()
 
 		# Recent chat messages (sent to players when they subscribe), kept in `_Database/chat.jsonl` across restarts, and when each user last sent one
-		global sc4mp_chat_history, sc4mp_chat_times, sc4mp_chat_lock, sc4mp_chat_filter, sc4mp_chat_appended, sc4mp_meltdown_times
+		global sc4mp_chat_history, sc4mp_chat_times, sc4mp_chat_lock, sc4mp_chat_filter, sc4mp_chat_appended, sc4mp_game_event_times
 		sc4mp_chat_filter = None
 		sc4mp_chat_history = deque(maxlen=max(0, int(sc4mp_config["CHAT"]["chat_history"] or 0)))
 		sc4mp_chat_times = {}
-		sc4mp_meltdown_times = {}	# when each player last reported a nuclear meltdown
+		sc4mp_game_event_times = {}	# when each player last reported each type of in-game event
 		sc4mp_chat_appended = 0	# messages added to `chat.jsonl` since it was last rewritten
 		sc4mp_chat_lock = th.Lock()
 		chat_filename = os.path.join(sc4mp_server_path, "_Database", "chat.jsonl")
@@ -3642,11 +3641,15 @@ class RequestHandler(BaseRequestHandler):
 		self.respond(status='success')
 
 
-	def res_meltdown(self):
-		"""A nuclear power plant exploded in one of the player's cities (the launcher heard it from the SC4MP DLL). Every player online is told, and with the SC4MP DLL, the others get an angry environment advisor in their open city."""
+	def res_game_event(self):
+		"""An in-game event in one of the player's cities, eg. a nuclear meltdown (the launcher heard it from the SC4MP DLL; see `GameEvent`). The other players online are told right away, so their SC4MP DLL can tell them in game (eg. an angry environment advisor in their open city). It isn't kept in the chat history."""
 
 		if self.guest:
-			self.error("Guests can't report nuclear meltdowns.")
+			self.error("Guests can't report in-game events.")
+
+		event_type = self.headers.get('event')
+		if not GameEvent.is_type(event_type):
+			self.error("Unknown in-game event.")
 
 		city = self.headers.get('city')
 		if not isinstance(city, str) or not city.strip():
@@ -3668,17 +3671,17 @@ class RequestHandler(BaseRequestHandler):
 
 		now = time.time()
 		with sc4mp_chat_lock:	# so simultaneous requests can't get past the limit
-			too_soon = now - sc4mp_meltdown_times.get(self.user_id, 0) < SC4MP_MELTDOWN_INTERVAL
+			too_soon = now - sc4mp_game_event_times.get((self.user_id, event_type), 0) < GameEvent.TYPES[event_type]['interval']
 			if not too_soon:
-				sc4mp_meltdown_times[self.user_id] = now
+				sc4mp_game_event_times[(self.user_id, event_type)] = now
 		if too_soon:
-			self.error("A nuclear meltdown was just reported.")
+			self.error("That was just reported.")
 
 		name = self.get_chat_name(self.user_id)
 		city = self.filter_chat(self.clean_chat_text(city, SC4MP_CHAT_MAX_LENGTH)) or "a city"
-		report(f"{name} ({self.user_id[:8]})'s nuclear power plant exploded in {city} in {region}.")
+		report(f"{name} ({self.user_id[:8]})'s {GameEvent.TYPES[event_type]['text']} {city} in {region}.")
 
-		sc4mp_event_channel.push('nuclear_meltdown', {	# not in chat, nor its history: it's for the other players' games, right away
+		sc4mp_event_channel.push(event_type, {	# not in chat, nor its history: it's for the other players' games, right away
 			'user_id': self.user_id,
 			'name': name,
 			'city': city,
