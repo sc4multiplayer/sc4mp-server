@@ -3343,7 +3343,7 @@ class RequestHandler(BaseRequestHandler):
 
 		name = self.get_chat_name(self.user_id)
 		city = self.filter_chat(self.clean_chat_text(city, SC4MP_CHAT_MAX_LENGTH)) or "a city"
-		report(f"{name} ({self.user_id[:8]})'s {GameEvent.TYPES[event_type]['text']} {city} in {region}.")
+		report(GameEvent.TYPES[event_type]['text'].format(name=f"{name} ({self.user_id[:8]})", city=city) + f" in {region}.")
 
 		sc4mp_event_channel.push(event_type, {	# not in chat, nor its history: it's for the other players' games, right away
 			'user_id': self.user_id,
