@@ -107,5 +107,27 @@ class SaveTest(harness.ServerTestCase):
 		self.assertIsNone(self.server.tile(0, 4)["owner"])
 
 
+
+class DateSubfileHashesTest(harness.ServerTestCase):
+
+
+	def test_only_recent_hashes_are_kept(self):
+		"""A tile keeps the date subfile hashes of its recent saves, not one for every save it ever had, so `region.json` doesn't grow with every autosave."""
+
+		import sc4mpserver
+		from core.dbpf import SC4Savegame
+
+		path = harness.make_savegame(self.server.savegame_path(0, 4), self.temporary_directory() / "city.sc4", city="Hashville", mayor="Alice", date=7)
+		entry = {"owner": None, "date_subfile_hashes": [f"{i:032x}" for i in range(sc4mpserver.SC4MP_DATE_SUBFILE_HASHES + 100)]}
+		with SC4Savegame(path, error_callback=print) as savegame:
+			savegame.get_SC4ReadRegionalCity()
+			sc4mpserver.set_savegame_data(entry, savegame)
+
+		hashes = entry["date_subfile_hashes"]
+		self.assertEqual(len(hashes), sc4mpserver.SC4MP_DATE_SUBFILE_HASHES)
+		self.assertEqual(hashes[0], f"{101:032x}")	# the oldest ones went
+		self.assertNotIn(hashes[-1], [f"{i:032x}" for i in range(sc4mpserver.SC4MP_DATE_SUBFILE_HASHES + 100)])	# the new save's is last
+
+
 if __name__ == "__main__":
 	unittest.main()
