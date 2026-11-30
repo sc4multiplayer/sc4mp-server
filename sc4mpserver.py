@@ -72,6 +72,8 @@ SC4MP_FILESTREAM_TIMEOUT = 60	# seconds a launcher sending or receiving files ca
 SC4MP_CHAT_MAX_LENGTH = 500
 SC4MP_CHAT_NAME_MAX_LENGTH = 50	# characters of a mayor name shown in chat
 SC4MP_CHAT_RATE = (5, 5)	# players can send this many chat messages in this many seconds
+SC4MP_REPORT_RATE = (3, 3600)	# players can send this many reports to the host in this many seconds
+SC4MP_REPORT_CHAT_MESSAGES = 20	# recent chat messages saved with each report, so the host can see what was said
 SC4MP_STOP_TIMEOUT = 30	# seconds to wait for a running server to stop before ending it by force
 SC4MP_UPDATE_CHECK_INTERVAL = 6 * 3600	# seconds between update checks while the server runs
 SC4MP_UPDATE_IDLE_TIME = 30 * 60	# seconds since the last city was saved before an update is installed
@@ -1739,11 +1741,12 @@ class Server(th.Thread):
 		global sc4mp_event_channel
 		sc4mp_event_channel = EventChannel()
 
-		# Recent chat messages (sent to players when they subscribe), kept in `_Database/chat.jsonl` across restarts, and when each user last sent one
-		global sc4mp_chat_history, sc4mp_chat_times, sc4mp_chat_lock, sc4mp_chat_filter, sc4mp_chat_appended
+		# Recent chat messages (sent to players when they subscribe), kept in `_Database/chat.jsonl` across restarts, and when each user last sent one (and a report)
+		global sc4mp_chat_history, sc4mp_chat_times, sc4mp_report_times, sc4mp_chat_lock, sc4mp_chat_filter, sc4mp_chat_appended
 		sc4mp_chat_filter = None
 		sc4mp_chat_history = deque(maxlen=max(0, int(sc4mp_config["CHAT"]["chat_history"] or 0)))
 		sc4mp_chat_times = {}
+		sc4mp_report_times = {}
 		sc4mp_chat_appended = 0	# messages added to `chat.jsonl` since it was last rewritten
 		sc4mp_chat_lock = th.Lock()
 		chat_filename = os.path.join(sc4mp_server_path, "_Database", "chat.jsonl")
@@ -3266,6 +3269,17 @@ class RequestHandler(BaseRequestHandler):
 		if len(message) > SC4MP_CHAT_MAX_LENGTH:
 			self.error(f"Messages can't be longer than {SC4MP_CHAT_MAX_LENGTH} characters.")
 
+		# A report to the host (eg. "/report Bob keeps spamming"), which isn't shown in chat. Muted players can report too
+		if message.split(" ")[0].lower() == "/report":
+			self.report_to_host(message[len("/report"):].strip())
+
+		# Muted players still play and read chat
+		muted_until = self.get_mute_end()
+		if muted_until is not None:
+			if muted_until == datetime.max:
+				self.error("You're muted on this server.")
+			self.error(f"You're muted on this server until {muted_until.strftime('%Y-%m-%d %H:%M')}.")
+
 		now = time.time()
 		count, seconds = SC4MP_CHAT_RATE
 		rate_key = self.user_id
@@ -3302,6 +3316,67 @@ class RequestHandler(BaseRequestHandler):
 		self.push_chat_event('chat', event)
 
 		self.respond(status='success')
+
+
+	def get_mute_end(self):
+		"""Returns when the user's mute ends (`datetime.max` if it doesn't), or `None` if they aren't muted. The host mutes a user with `"mute": true` in their entry in
+		`users.json`, or everyone on an IP (eg. guests) in `clients.json`, or with the time it ends instead (eg. `"mute": "2025-01-31 18:00:00"`)."""
+
+		muted_until = None
+		for entry in (sc4mp_users_database_manager.get(self.user_id), sc4mp_clients_database_manager.get(self.address)):
+			mute = (entry or {}).get("mute")
+			if not mute:
+				continue
+			end = datetime.max
+			if isinstance(mute, str):
+				try:
+					end = datetime.strptime(mute, "%Y-%m-%d %H:%M:%S")
+				except ValueError:
+					print(f"[WARNING] Invalid mute end time {mute!r}, muting until it's fixed.")
+			if end > datetime.now() and (muted_until is None or end > muted_until):
+				muted_until = end
+		return muted_until
+
+
+	def report_to_host(self, reason):
+		"""Saves a player's report (`/report <reason>` in chat) in `_Database/reports.jsonl` with the recent chat messages, so the host can see what was said, and
+		tells the player it was sent."""
+
+		if not reason:
+			self.error("Say what you're reporting, eg. \"/report Bob keeps spamming\".")
+
+		now = time.time()
+		count, seconds = SC4MP_REPORT_RATE
+		rate_key = self.user_id
+		if self.guest:
+			rate_key = self.address	# so guests can't get past the rate limit with a new user ID
+		with sc4mp_chat_lock:
+			times = [t for t in sc4mp_report_times.get(rate_key, []) if now - t < seconds]
+			too_many = len(times) >= count
+			if not too_many:
+				sc4mp_report_times[rate_key] = times + [now]
+			recent_chat = [event for event in sc4mp_chat_history if event.get('event') == 'chat'][-SC4MP_REPORT_CHAT_MESSAGES:]
+		if too_many:
+			self.error("You've sent too many reports. Try again later.")
+
+		name = self.get_chat_name(self.user_id)
+		report_entry = {
+			'time': datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+			'user_id': self.user_id,
+			'name': name,
+			'guest': self.guest,
+			'address': self.address,
+			'reason': reason,
+			'chat': recent_chat,
+		}
+		with sc4mp_chat_lock:
+			with open(os.path.join(sc4mp_server_path, "_Database", "reports.jsonl"), "a", encoding="utf-8") as file:
+				file.write(json.dumps(report_entry) + "\n")
+
+		report(f"Report from {name} ({self.user_id[:8]}): {reason}", msg_type="WARNING")
+
+		# Launchers show this as "Your message wasn't sent. ..."
+		self.error("It went to the server's host as a report instead.")
 
 
 	@staticmethod

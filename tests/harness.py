@@ -134,7 +134,7 @@ class ServerProcess:
 
 
 	def __init__(self, config=None, files=None):
-		"""`config` has settings for `serverconfig.ini` by section, and `files` the text of files to put in the server's folder before it starts, by name."""
+		"""`config` has settings for `serverconfig.ini` by section, and `files` the text of files to put in the server's folder before it starts, by name (or path, eg. "_Database/users.json")."""
 
 		self.code_path = find_server_path()
 
@@ -173,6 +173,7 @@ class ServerProcess:
 
 		self.path.mkdir()
 		for name, text in (files or {}).items():
+			(self.path / name).parent.mkdir(parents=True, exist_ok=True)	# eg. "_Database/users.json"
 			(self.path / name).write_text(text, encoding="utf-8")
 
 
