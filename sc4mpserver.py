@@ -72,6 +72,7 @@ SC4MP_FILESTREAM_TIMEOUT = 60	# seconds a launcher sending or receiving files ca
 SC4MP_CHAT_MAX_LENGTH = 500
 SC4MP_CHAT_NAME_MAX_LENGTH = 50	# characters of a mayor name shown in chat
 SC4MP_CHAT_RATE = (5, 5)	# players can send this many chat messages in this many seconds
+SC4MP_MELTDOWN_INTERVAL = 10 * 60	# seconds between the nuclear meltdowns a player can report, so a buggy or modified client can't flood everyone's games
 SC4MP_STOP_TIMEOUT = 30	# seconds to wait for a running server to stop before ending it by force
 SC4MP_UPDATE_CHECK_INTERVAL = 6 * 3600	# seconds between update checks while the server runs
 SC4MP_UPDATE_IDLE_TIME = 30 * 60	# seconds since the last city was saved before an update is installed
@@ -1740,10 +1741,11 @@ class Server(th.Thread):
 		sc4mp_event_channel = EventChannel()
 
 		# Recent chat messages (sent to players when they subscribe), kept in `_Database/chat.jsonl` across restarts, and when each user last sent one
-		global sc4mp_chat_history, sc4mp_chat_times, sc4mp_chat_lock, sc4mp_chat_filter, sc4mp_chat_appended
+		global sc4mp_chat_history, sc4mp_chat_times, sc4mp_chat_lock, sc4mp_chat_filter, sc4mp_chat_appended, sc4mp_meltdown_times
 		sc4mp_chat_filter = None
 		sc4mp_chat_history = deque(maxlen=max(0, int(sc4mp_config["CHAT"]["chat_history"] or 0)))
 		sc4mp_chat_times = {}
+		sc4mp_meltdown_times = {}	# when each player last reported a nuclear meltdown
 		sc4mp_chat_appended = 0	# messages added to `chat.jsonl` since it was last rewritten
 		sc4mp_chat_lock = th.Lock()
 		chat_filename = os.path.join(sc4mp_server_path, "_Database", "chat.jsonl")
@@ -3625,6 +3627,53 @@ class RequestHandler(BaseRequestHandler):
 			if city:
 				event.update(city=city, region=region)
 		self.push_chat_event('chat', event)
+
+		self.respond(status='success')
+
+
+	def res_meltdown(self):
+		"""A nuclear power plant exploded in one of the player's cities (the launcher heard it from the SC4MP DLL). Every other player is told, in chat and, with the SC4MP DLL, by an angry environment advisor in their open city."""
+
+		if self.guest:
+			self.error("Guests can't report nuclear meltdowns.")
+
+		city = self.headers.get('city')
+		if not isinstance(city, str) or not city.strip():
+			self.error("Invalid city.")
+
+		# Only one of the player's own cities
+		region = None
+		regions_path = os.path.join(sc4mp_server_path, "Regions")
+		for region_name in os.listdir(regions_path):
+			try:
+				data = load_json(os.path.join(regions_path, region_name, "_Database", "region.json"))
+			except Exception:
+				continue
+			for entry in data.values():
+				if entry is not None and entry.get("owner") == self.user_id and entry.get("city_name") == city:
+					region = region_name
+		if region is None:
+			self.error("That isn't one of your cities.")
+
+		now = time.time()
+		with sc4mp_chat_lock:	# so simultaneous requests can't get past the limit
+			too_soon = now - sc4mp_meltdown_times.get(self.user_id, 0) < SC4MP_MELTDOWN_INTERVAL
+			if not too_soon:
+				sc4mp_meltdown_times[self.user_id] = now
+		if too_soon:
+			self.error("A nuclear meltdown was just reported.")
+
+		name = self.get_chat_name(self.user_id)
+		city = self.filter_chat(self.clean_chat_text(city, SC4MP_CHAT_MAX_LENGTH)) or "a city"
+		report(f"{name} ({self.user_id[:8]})'s nuclear power plant exploded in {city} in {region}.")
+
+		self.push_chat_event('nuclear_meltdown', {
+			'user_id': self.user_id,
+			'name': name,
+			'city': city,
+			'region': region,
+			'time': now,
+		})
 
 		self.respond(status='success')
 

@@ -1,0 +1,53 @@
+"""Nuclear meltdowns: a player's launcher reports one in their own city, and every other player is told."""
+
+import unittest
+
+import harness
+from core.networking import RefusedException
+
+
+class MeltdownTest(harness.ServerTestCase):
+
+
+	def found(self, user_id, x, y, city, mayor):
+		"""Founds a city for a player, from the server's savegame of the tile."""
+
+		path = self.temporary_directory() / "city.sc4"
+		savegame = harness.make_savegame(self.server.savegame_path(x, y), path, city=city, mayor=mayor)
+		self.assertEqual(self.server.push(user_id, [savegame]), "ok")
+
+
+	def test_meltdown_reaches_the_others(self):
+
+		self.found("meltdown-ann", 0, 0, "Glowville", "Ann")
+		listener = self.server.subscribe("meltdown-listener")
+		self.addCleanup(listener.close)
+
+		with self.server.connect("meltdown-ann") as s:
+			s.meltdown("Glowville")
+
+		event = listener.wait_for("nuclear_meltdown", city="Glowville")
+		self.assertEqual(event["name"], "Ann")
+		self.assertEqual(event["region"], harness.DEFAULT_REGION)
+		self.assertEqual(event["user_id"], harness.hash_user_id("meltdown-ann"))
+		self.assertNotIn("history", event)
+
+		# Once every few minutes per player, at most
+		with self.assertRaises(RefusedException) as refusal:
+			with self.server.connect("meltdown-ann") as s:
+				s.meltdown("Glowville")
+		self.assertEqual(str(refusal.exception), "A nuclear meltdown was just reported.")
+
+
+	def test_only_own_cities(self):
+
+		self.found("meltdown-bob", 4, 0, "Bobtown", "Bob")
+
+		with self.assertRaises(RefusedException) as refusal:
+			with self.server.connect("meltdown-mallory") as s:
+				s.meltdown("Bobtown")
+		self.assertEqual(str(refusal.exception), "That isn't one of your cities.")
+
+
+if __name__ == "__main__":
+	unittest.main()
