@@ -2370,11 +2370,7 @@ class RegionsManager(th.Thread):
 									backup_directory = os.path.join(sc4mp_server_path, "Regions", region, "_Backups", coords)
 									if not os.path.exists(backup_directory):
 										os.makedirs(backup_directory)
-									while (sc4mp_config["BACKUPS"]["max_savegame_backups"] is not None and len(os.listdir(backup_directory)) > sc4mp_config["BACKUPS"]["max_savegame_backups"]):
-										delete_filename = random.choice(os.listdir(backup_directory))
-										if delete_filename == "reset.sc4":
-											continue
-										os.remove(os.path.join(backup_directory, delete_filename))
+									self.prune_savegame_backups(backup_directory)
 									destination = os.path.join(backup_directory, datetime.now().strftime("%Y%m%d%H%M%S") + ".sc4")
 									shutil.copy(filename, destination)
 									#TODO delete old backups
@@ -2520,6 +2516,22 @@ class RegionsManager(th.Thread):
 	# The connection types that are networks SC4 builds at the border (rail, road, highway, power line, pipe, subway, light rail, avenue, street, monorail, ground highway), not ferries
 	NETWORK_CONNECTION_TYPES = (1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12)
 	MAX_SYNCED_DEALS = 6	# deals between two cities: one of each type (buying and selling power, water and garbage)
+	KEPT_RECENT_BACKUPS = 10	# a city's newest savegame backups, which a mayor's next push may have started from (see `sync_neighbors`)
+
+
+	def prune_savegame_backups(self, backup_directory):
+		"""Deletes random savegame backups in `backup_directory` until there are no more than `max_savegame_backups`, other than `reset.sc4` and the newest few, since `sync_neighbors` finds the savegame a push started from among them."""
+
+		maximum = sc4mp_config["BACKUPS"]["max_savegame_backups"]
+		if maximum is None:
+			return
+		kept = min(self.KEPT_RECENT_BACKUPS, max(maximum - 1, 0))	# within the maximum, with room for `reset.sc4`
+		filenames = sorted(filename for filename in os.listdir(backup_directory) if filename != "reset.sc4")	# named by the time they were made
+		deletable = filenames[:len(filenames) - kept]
+		while deletable and len(os.listdir(backup_directory)) > maximum:
+			delete_filename = random.choice(deletable)
+			deletable.remove(delete_filename)
+			os.remove(os.path.join(backup_directory, delete_filename))
 
 
 	def sync_neighbors(self, save_id, region, data, coords, savegame, base_hashcode):
@@ -2766,11 +2778,7 @@ class RegionsManager(th.Thread):
 				# Keep a backup, like for pushed savegames, then replace it
 				backup_directory = os.path.join(sc4mp_server_path, "Regions", region, "_Backups", neighbor_coords)
 				os.makedirs(backup_directory, exist_ok=True)
-				while (sc4mp_config["BACKUPS"]["max_savegame_backups"] is not None and len(os.listdir(backup_directory)) > sc4mp_config["BACKUPS"]["max_savegame_backups"]):
-					delete_filename = random.choice(os.listdir(backup_directory))
-					if delete_filename == "reset.sc4":
-						continue
-					os.remove(os.path.join(backup_directory, delete_filename))
+				self.prune_savegame_backups(backup_directory)
 				shutil.copy(neighbor_filename, os.path.join(backup_directory, datetime.now().strftime("%Y%m%d%H%M%S") + ".sc4"))
 				os.replace(temp_filename, neighbor_filename)
 
