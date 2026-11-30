@@ -1,0 +1,266 @@
+"""Syncing neighbours: when a city is pushed, the server gives its neighbours' savegames their deals with it and their end of its
+connections, like SC4 does when it saves a city (see `RegionsManager.sync_neighbors`).
+
+The cities of the default region are 4 tiles wide, so deals here use tiles that aren't the cities' top left ones, as the game's do.
+"""
+
+import contextlib
+import io
+import random
+import struct
+import unittest
+
+import harness
+from core.dbpf import SC4Savegame
+
+BUY_POWER = 0x4773ffe0
+SELL_POWER = 0x4773ffe1
+BUY_WATER = 0x4773ffe2
+SELL_WATER = 0x4773ffe3
+OPPOSITES = {BUY_POWER: SELL_POWER, SELL_POWER: BUY_POWER, BUY_WATER: SELL_WATER, SELL_WATER: BUY_WATER}
+
+ROAD = 2
+POWER = 4
+
+CITY_CELLS = 256	# a city 4 tiles wide is 256 cells wide
+
+
+def read_region_view(path):
+	"""The region view of a savegame (see `SC4Savegame.get_SC4ReadRegionalCity`)."""
+
+	with contextlib.redirect_stdout(io.StringIO()):
+		with SC4Savegame(str(path), error_callback=None) as savegame:
+			return savegame.get_SC4ReadRegionalCity()
+
+
+def deal_record(deal_type, other_tile, city_tile, amount=1000):
+	"""A deal as SC4 saves it in a region view, from the side of the city at `city_tile`."""
+
+	return struct.pack("<HIiiiiqiiiiiiIII", 5, deal_type, other_tile[0], other_tile[1], amount, amount, 151, 2, city_tile[0], city_tile[1], 1000, 0, amount, 2451590, 2451589, 2451954) + struct.pack("<HI", 2, 0) + struct.pack("<I", 2451590)
+
+
+def connection_record(connection_type, x, z):
+	"""A connection as SC4 saves it in a region view, with no properties."""
+
+	return struct.pack("<HLlliiB", 1, connection_type, x, z, 0, 0, 0) + struct.pack("<HL", 2, 0)
+
+
+def replace_lists(path, connections=None, pending=None, deals=None):
+	"""Returns the region view data of the savegame at `path` with its connections (as `(type, x, z)`), pending connection changes
+	(as `(type, x, z, added)`) and deals (as records, all in SC4's second list, as it saves them) replaced. `None` keeps a list."""
+
+	with contextlib.redirect_stdout(io.StringIO()):
+		with SC4Savegame(str(path), error_callback=None) as savegame:
+			view = savegame.get_SC4ReadRegionalCity()
+			data = savegame.region_view_data
+			pending_start, pending_end = savegame.pending_connections_range
+			deals_start, deals_end = savegame.neighbor_deals_range
+
+	# The connection list is just before the pending changes: its count, then its records
+	connections_start = pending_start - 4
+	if view["neighborConnections"]:
+		first = struct.pack("<HLll", 1, *view["neighborConnections"][0])
+		connections_start = data.rindex(first, 0, pending_start) - 4
+	if struct.unpack_from("<L", data, connections_start)[0] != len(view["neighborConnections"]):
+		raise AssertionError("Unable to find the connection list in the region view.")
+
+	new_connections = data[connections_start:pending_start]
+	if connections is not None:
+		new_connections = struct.pack("<L", len(connections)) + b"".join(connection_record(*connection) for connection in connections)
+	new_pending = data[pending_start:pending_end]
+	if pending is not None:
+		new_pending = struct.pack("<L", len(pending)) + b"".join(struct.pack("<IiiB", *change) for change in pending)
+	new_deals = data[deals_start:deals_end]
+	if deals is not None:
+		new_deals = struct.pack("<L", 0) + struct.pack("<L", len(deals)) + b"".join(deals)
+
+	return data[:connections_start] + new_connections + new_pending + data[pending_end:deals_start] + new_deals + data[deals_end:]
+
+
+class SyncTest(harness.ServerTestCase):
+	"""Each test uses its own pair of cities side by side, so they don't affect each other."""
+
+
+	def city(self, tile, date, connections=None, pending=None, deals=None, mayor=None):
+		"""A savegame of the city at `tile`, made from the server's savegame of it, with its lists replaced (see `edit_lists`)."""
+
+		path = self.temporary_directory() / "city.sc4"
+		harness.make_savegame(self.server.savegame_path(*tile), path, date=date, mayor=mayor)
+		data = replace_lists(path, connections, pending, deals)
+		return harness.make_savegame(path, path, mode=None, date=None, edit=lambda _: data)
+
+
+	def view(self, tile):
+		"""The region view of the server's savegame of the city at `tile`."""
+
+		return read_region_view(self.server.savegame_path(*tile))
+
+
+	def deals_between(self, tile, other_tile):
+		"""The types of the deals in the server's savegame of the city at `tile` with the city at `other_tile`, from its side."""
+
+		deals = set()
+		view = self.view(tile)
+		for deal in view["neighborDeals"][0] + view["neighborDeals"][1]:
+			deal_type = struct.unpack_from("<I", deal, 2)[0]
+			deal_tiles = SC4Savegame.get_neighbor_deal_tiles(deal)
+			in_city = [self.in_city(deal_tile, tile) for deal_tile in deal_tiles]
+			in_other = [self.in_city(deal_tile, other_tile) for deal_tile in deal_tiles]
+			if in_city[1] and in_other[0]:
+				deals.add(deal_type)	# (other, city) as written
+			elif in_city[0] and in_other[1]:
+				deals.add(OPPOSITES.get(deal_type, deal_type))
+		return deals
+
+
+	@staticmethod
+	def in_city(deal_tile, tile):
+		return tile[0] <= deal_tile[0] < tile[0] + 4 and tile[1] <= deal_tile[1] < tile[1] + 4
+
+
+	def pending(self, tile):
+		return [struct.unpack("<IiiB", change) for change in self.view(tile)["pendingConnections"]]
+
+
+	def claim(self, user, tile):
+		"""Claims the city at `tile` for `user`, without connections or deals."""
+
+		self.assertEqual(self.server.push(user, [self.city(tile, 1, connections=[], pending=[], deals=[])]), "ok")
+
+
+	def test_new_connection_reaches_neighbour(self):
+
+		alpha, bravo = (0, 0), (4, 0)
+		self.claim("sync-bravo-1", bravo)
+
+		# Alpha builds a road to Bravo's west edge
+		self.assertEqual(self.server.push("sync-alpha-1", [self.city(alpha, 1, connections=[(ROAD, CITY_CELLS, 100)], pending=[], deals=[])]), "ok")
+
+		# So SC4 builds Bravo's end when Bravo is next loaded
+		self.assertIn((ROAD, -1, 100, 1), self.pending(bravo))
+
+
+	def test_removed_connection_reaches_neighbour(self):
+
+		alpha, bravo = (0, 4), (4, 4)
+		self.claim("sync-bravo-2", bravo)
+		self.assertEqual(self.server.push("sync-alpha-2", [self.city(alpha, 1, connections=[(POWER, CITY_CELLS, 120)], pending=[], deals=[])]), "ok")
+		self.assertIn((POWER, -1, 120, 1), self.pending(bravo))
+
+		# Bravo loads the server's savegame (SC4 builds its end of the power line), then its mayor deletes that end and saves
+		base = harness.md5(self.server.savegame_path(*bravo))
+		self.assertEqual(self.server.push("sync-bravo-2", [self.city(bravo, 2, connections=[], pending=[], deals=[])], base_hashcodes=[base]), "ok")
+
+		# So Alpha's end goes too, instead of SC4 building Bravo's again from it
+		self.assertIn((POWER, CITY_CELLS, 120, 0), self.pending(alpha))
+
+
+	def test_cancel_wins_over_neighbours_older_deal(self):
+		"""Alpha cancels its deal while Bravo, which still has it, saves first: the server writes Bravo's deal into Alpha's
+		savegame, but Alpha's push started from before that, and Alpha changed the deal, so the cancel is synced."""
+
+		alpha, bravo = (0, 8), (4, 8)
+		alpha_tile, bravo_tile = (3, 9), (4, 9)	# the tiles at each end of the connection, not the cities' top left ones
+		self.claim("sync-bravo-3", bravo)
+
+		# Alpha sells power to Bravo
+		sell = deal_record(SELL_POWER, bravo_tile, alpha_tile)
+		self.assertEqual(self.server.push("sync-alpha-3", [self.city(alpha, 1, connections=[(POWER, CITY_CELLS, 140)], pending=[], deals=[sell])]), "ok")
+		self.assertEqual(self.deals_between(bravo, alpha), {BUY_POWER})
+		alpha_base = harness.md5(self.server.savegame_path(*alpha))
+
+		# Bravo, which has the deal, saves (from the server's savegame)
+		bravo_base = harness.md5(self.server.savegame_path(*bravo))
+		buy = deal_record(BUY_POWER, alpha_tile, bravo_tile)
+		self.assertEqual(self.server.push("sync-bravo-3", [self.city(bravo, 2, connections=[(POWER, -1, 140)], pending=[], deals=[buy])], base_hashcodes=[bravo_base]), "ok")
+		self.assertNotEqual(harness.md5(self.server.savegame_path(*alpha)), alpha_base)
+
+		# Alpha cancels, from the savegame it loaded before Bravo's save
+		self.assertEqual(self.server.push("sync-alpha-3", [self.city(alpha, 2, connections=[(POWER, CITY_CELLS, 140)], pending=[], deals=[])], base_hashcodes=[alpha_base]), "ok")
+
+		self.assertEqual(self.deals_between(alpha, bravo), set())
+		self.assertEqual(self.deals_between(bravo, alpha), set())
+
+
+	def test_neighbours_new_deal_kept_when_mayor_didnt_see_it(self):
+		"""Bravo makes a deal with Alpha while Alpha is open: Alpha's next push, from before that, has no deal with Bravo, but its
+		mayor didn't cancel it, so the server keeps it."""
+
+		alpha, bravo = (0, 12), (4, 12)
+		alpha_tile, bravo_tile = (3, 13), (4, 13)
+		self.claim("sync-alpha-4", alpha)
+		alpha_base = harness.md5(self.server.savegame_path(*alpha))
+
+		buy = deal_record(BUY_POWER, alpha_tile, bravo_tile)
+		bravo_base = harness.md5(self.server.savegame_path(*bravo))
+		self.assertEqual(self.server.push("sync-bravo-4", [self.city(bravo, 1, connections=[(POWER, -1, 150)], pending=[], deals=[buy])], base_hashcodes=[bravo_base]), "ok")
+		self.assertEqual(self.deals_between(alpha, bravo), {SELL_POWER})
+
+		self.assertEqual(self.server.push("sync-alpha-4", [self.city(alpha, 2, connections=[(POWER, CITY_CELLS, 150)], pending=[], deals=[])], base_hashcodes=[alpha_base]), "ok")
+
+		self.assertEqual(self.deals_between(alpha, bravo), {SELL_POWER})
+		self.assertEqual(self.deals_between(bravo, alpha), {BUY_POWER})
+
+
+	def test_older_launcher(self):
+		"""A launcher that doesn't send what the game loaded (0.9.x): pushes still go through, and the neighbour still gets the deals."""
+
+		alpha, bravo = (0, 16), (4, 16)
+		alpha_tile, bravo_tile = (3, 17), (4, 17)
+		self.claim("sync-bravo-5", bravo)
+
+		sell = deal_record(SELL_POWER, bravo_tile, alpha_tile)
+		self.assertEqual(self.server.push("sync-alpha-5", [self.city(alpha, 1, connections=[(POWER, CITY_CELLS, 160)], pending=[], deals=[sell])]), "ok")
+		self.assertEqual(self.deals_between(bravo, alpha), {BUY_POWER})
+
+		self.assertEqual(self.server.push("sync-alpha-5", [self.city(alpha, 2, connections=[(POWER, CITY_CELLS, 160)], pending=[], deals=[sell])]), "ok")
+		self.assertEqual(self.deals_between(bravo, alpha), {BUY_POWER})
+
+
+	def test_rapid_saves_and_deal_changes(self):
+		"""Both mayors save over and over, making and cancelling deals, sometimes from an older savegame than the server's (they
+		had the city open while the other saved). The two savegames must always agree on their deals, every push must go
+		through, and a mayor who changes the deals from the server's savegame must get them."""
+
+		alpha, bravo = (0, 20), (4, 20)
+		alpha_tile, bravo_tile = (3, 21), (4, 21)
+		tiles = {alpha: (alpha_tile, bravo_tile), bravo: (bravo_tile, alpha_tile)}
+		edges = {alpha: [(POWER, CITY_CELLS, 170), (ROAD, CITY_CELLS, 180)], bravo: [(POWER, -1, 170), (ROAD, -1, 180)]}
+		users = {alpha: "sync-alpha-6", bravo: "sync-bravo-6"}
+		other = {alpha: bravo, bravo: alpha}
+		self.claim(users[alpha], alpha)
+		self.claim(users[bravo], bravo)
+
+		randomness = random.Random(308)
+		loaded = {city: harness.md5(self.server.savegame_path(*city)) for city in (alpha, bravo)}
+		for step in range(40):
+
+			city = randomness.choice((alpha, bravo))
+			city_tile, other_tile = tiles[city]
+			deals = sorted(randomness.sample([BUY_POWER, SELL_WATER], randomness.randint(0, 2)))
+
+			# From the server's savegame, or from the one loaded earlier (the city was open while the other mayor saved)
+			current = randomness.random() < 0.6
+			if current:
+				loaded[city] = harness.md5(self.server.savegame_path(*city))
+
+			records = [deal_record(deal_type, other_tile, city_tile) for deal_type in deals]
+			push = self.city(city, step + 2, connections=edges[city], pending=[], deals=records)
+			with self.subTest(step=step, city=city, deals=deals, current=current):
+				self.assertEqual(self.server.push(users[city], [push], base_hashcodes=[loaded[city]]), "ok")
+
+				# The two savegames agree on their deals
+				own = self.deals_between(city, other[city])
+				theirs = {OPPOSITES[deal_type] for deal_type in self.deals_between(other[city], city)}
+				self.assertEqual(own, theirs)
+
+				# What the mayor made from the server's savegame stands
+				if current:
+					self.assertEqual(own, set(deals))
+
+			# The mayor goes on playing from what they just saved
+			loaded[city] = harness.md5(self.server.savegame_path(*city))
+
+
+if __name__ == "__main__":
+	unittest.main()

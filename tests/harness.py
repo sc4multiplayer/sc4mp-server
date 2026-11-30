@@ -298,12 +298,15 @@ class ServerProcess:
 		return self.path / "Regions" / region / self.tile(x, y, region)["filename"]
 
 
-	def push(self, user_id, savegame_paths, region=DEFAULT_REGION, password=None):
-		"""Pushes savegames like the launcher does when the player saves, and returns the server's result ("ok" or why it refused)."""
+	def push(self, user_id, savegame_paths, region=DEFAULT_REGION, password=None, base_hashcodes=None):
+		"""Pushes savegames like the launcher does when the player saves, and returns the server's result ("ok" or why it refused). `base_hashcodes` are the md5s of the savegames the game had loaded, which newer launchers send; without them, the push is like an older launcher's."""
 
 		sizes = [os.path.getsize(path) for path in savegame_paths]
 		with self.connect(user_id, password) as s:
-			s.save()
+			if base_hashcodes is None:
+				s.save()
+			else:
+				s.save(base_hashcodes=base_hashcodes)
 			s.send_json([region, sizes])
 			for path in savegame_paths:
 				s.sendall(Path(path).read_bytes())
@@ -422,10 +425,10 @@ class ServerTestCase(unittest.TestCase):
 		return directory
 
 
-def make_savegame(template, destination, x=None, y=None, mode=1, city=None, mayor=None, date=1):
+def make_savegame(template, destination, x=None, y=None, mode=1, city=None, mayor=None, date=1, edit=None):
 	"""Writes a small savegame like `template` (any savegame), with the values the server and the launcher read from it changed.
 
-	`mode` is 1 for a city the player established and 0 for an empty tile. `date` is any number: a different one changes the simulation date subfile, as the game does when the player saves after playing on. `None` keeps a value as it is in `template`.
+	`mode` is 1 for a city the player established and 0 for an empty tile. `date` is any number: a different one changes the simulation date subfile, as the game does when the player saves after playing on. `None` keeps a value as it is in `template`. `edit`, if given, changes the region view subfile further: it's called with its data, and returns the new data.
 
 	Only the three subfiles the server and the launcher read are written (uncompressed), so the file is a few KB and isn't a savegame the game could open.
 	"""
@@ -438,6 +441,8 @@ def make_savegame(template, destination, x=None, y=None, mode=1, city=None, mayo
 			budget = savegame.decompress_subfile(BUDGET_SUBFILE).read()
 
 	region_view = edit_region_view(region_view, x, y, mode, city, mayor)
+	if edit is not None:
+		region_view = edit(region_view)
 	if date is not None:
 		struct.pack_into("<L", date_subfile, len(date_subfile) - 4, date)
 
@@ -452,13 +457,20 @@ def make_savegame(template, destination, x=None, y=None, mode=1, city=None, mayo
 	body = b""
 	index = b""
 	for type_id, data in subfiles:
-		data = store_uncompressed(data)
-		index += bytes.fromhex(type_id)[::-1] + bytes(8) + struct.pack("<LL", HEADER_SIZE + len(body), len(data))
-		body += bytes(9) + data	# each subfile starts with 9 bytes the parser skips
+		stored = store_uncompressed(data)
+		# Each subfile starts with the compression header: its compressed size, the compression ID and its decompressed size, which the parser reads the region view's size from
+		header = struct.pack("<LH", 9 + len(stored), 0xfb10) + len(data).to_bytes(3, "big")
+		index += bytes.fromhex(type_id)[::-1] + bytes(8) + struct.pack("<LL", HEADER_SIZE + len(body), len(stored))
+		body += header + stored
+
+	# And the directory, which lists the decompressed size of each compressed subfile, so the server can write the region view of a neighbour's savegame (see `SC4Savegame.write_subfile`)
+	directory = b"".join(bytes.fromhex(type_id)[::-1] + bytes(8) + struct.pack("<L", len(data)) for type_id, data in subfiles)
+	index += bytes.fromhex("e86b1eef")[::-1] + bytes.fromhex("e86b1eef")[::-1] + bytes.fromhex("286b1f03")[::-1] + struct.pack("<LL", HEADER_SIZE + len(body), len(directory))
+	body += directory
 
 	header = b"DBPF" + struct.pack("<LL", 1, 0) + bytes(12)	# identifier, version, reserved
 	header += struct.pack("<LL", 0, 0)	# dates created and modified
-	header += struct.pack("<LLLL", 7, len(subfiles), HEADER_SIZE + len(body), len(index))	# index version, entries, offset and size
+	header += struct.pack("<LLLL", 7, len(subfiles) + 1, HEADER_SIZE + len(body), len(index))	# index version, entries, offset and size
 	header += bytes(16)	# no holes, index minor version
 	header += bytes(32)	# reserved
 
