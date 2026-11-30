@@ -882,6 +882,11 @@ def restore(filename):
 				size = file_entry["size"]
 				data_filename = os.path.join(directory, "data", hashcode + "_" + str(size))
 				restore_filename = os.path.join(directory, "restores", filename[:-5], original_filename)
+				# Relative paths with ".." could also lead out of the restore's folder
+				restores_directory = os.path.join(directory, "restores", filename[:-5])
+				if os.path.normcase(os.path.commonpath([restores_directory, os.path.abspath(restore_filename)])) != os.path.normcase(restores_directory):
+					print(f"[ERROR] Skipping \"{original_filename}\", since it's outside the restore's folder.")
+					continue
 				print("Copying \"" + data_filename + "\" to \"" + restore_filename + "\"")
 				restore_directory = os.path.split(restore_filename)[0]
 				if not os.path.exists(restore_directory):

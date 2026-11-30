@@ -1,4 +1,4 @@
-"""Restoring backups (`--restore`): files are restored under `restores/<backup name>/`, also when the backup has absolute paths."""
+"""Restoring backups (`--restore`): files are restored under `restores/<backup name>/`, also when the backup has absolute paths or paths with ".."."""
 
 import json
 import shutil
@@ -73,6 +73,19 @@ class RestorePathsTest(unittest.TestCase):
 		self.assertFalse(outside.exists())
 		self.assertIn(f"[ERROR] Skipping \"{outside}\"", output)
 		self.assertEqual((restores / "Regions" / "city.sc4").read_text(encoding="utf-8"), "hello")
+
+
+	def test_relative_path_outside_restore_folder(self):
+
+		outside = Path("..", "..", "..", "outside.txt")
+		inside = Path("_SC4MP", "Regions", "city.sc4")
+		restores, output = self.restore("dotdot", [str(outside), str(inside)])
+
+		# Skipped with an error, and the other files are still restored
+		self.assertFalse((self.directory / "outside.txt").exists())
+		self.assertFalse((self.path / "outside.txt").exists())
+		self.assertIn(f"[ERROR] Skipping \"{outside}\"", output)
+		self.assertEqual((restores / "_SC4MP" / "Regions" / "city.sc4").read_text(encoding="utf-8"), "hello")
 
 
 if __name__ == "__main__":
