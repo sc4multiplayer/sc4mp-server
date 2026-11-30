@@ -64,7 +64,7 @@ SC4MP_ICON = os.path.join(SC4MP_RESOURCES_PATH, "icon.ico")
 SC4MP_HOST = None
 SC4MP_PORT = None
 
-SC4MP_BUFFER_SIZE = 4096
+SC4MP_BUFFER_SIZE = 65536	# bytes read, sent, received or hashed at a time. Bigger means fewer system calls for each savegame received, sent or hashed
 
 SC4MP_DELAY = .1
 SC4MP_FILESTREAM_TIMEOUT = 60	# seconds a launcher sending or receiving files can pause for (eg. while it writes a file), however low `connection_timeout` is
@@ -477,7 +477,7 @@ def md5(filename):
 	"""
 	hash_md5 = hashlib.md5()
 	with open(filename, "rb") as f:
-		for chunk in iter(lambda: f.read(4096), b""):
+		for chunk in iter(lambda: f.read(SC4MP_BUFFER_SIZE), b""):
 			hash_md5.update(chunk)
 	return hash_md5.hexdigest()
 
@@ -485,7 +485,7 @@ def md5(filename):
 def file_md5(file):
 	
 	hash_md5 = hashlib.md5()
-	for chunk in iter(lambda: file.read(4096), b""):
+	for chunk in iter(lambda: file.read(SC4MP_BUFFER_SIZE), b""):
 		hash_md5.update(chunk)
 	return hash_md5.hexdigest()
 
@@ -3054,11 +3054,11 @@ class RequestHandler(BaseRequestHandler):
 			if len(savegames) > 1:
 				report("Savegame filter 2", self)
 				new_savegames = []
+				data = load_json(os.path.join(sc4mp_server_path, "Regions", region, "_Database", "region.json"))	# once, since it can be large
 				for savegame in savegames:
 					savegameX = savegame.SC4ReadRegionalCity["tileXLocation"]
 					savegameY = savegame.SC4ReadRegionalCity["tileYLocation"]
 					coords = str(savegameX) + "_" + str(savegameY)
-					data = load_json(os.path.join(sc4mp_server_path, "Regions", region, "_Database", "region.json"))
 					if coords in data:
 						entry = data[coords] or {}
 						date_subfile_hashes = entry.get("date_subfile_hashes", [])
@@ -3968,12 +3968,14 @@ class Logger():
 
 			# Label
 			label = "[SC4MP/" + th.current_thread().getName() + "] "
-			for item in inspect.stack()[1:]:
+			frame = inspect.currentframe().f_back	# not `inspect.stack()`, which reads the source code of every frame, for every line printed
+			while frame is not None:
 				try:
-					label += "(" + item[0].f_locals["self"].__class__.__name__ + ") "
+					label += "(" + frame.f_locals["self"].__class__.__name__ + ") "
 					break
 				except Exception:
 					pass
+				frame = frame.f_back
 			
 
 			# Type and color
