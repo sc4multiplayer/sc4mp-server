@@ -2373,7 +2373,7 @@ class RegionsManager(th.Thread):
 									if not os.path.exists(backup_directory):
 										os.makedirs(backup_directory)
 									self.prune_savegame_backups(backup_directory)
-									destination = os.path.join(backup_directory, datetime.now().strftime("%Y%m%d%H%M%S") + ".sc4")
+									destination = self.get_backup_filename(backup_directory)
 									shutil.copy(filename, destination)
 									#TODO delete old backups
 
@@ -2534,6 +2534,18 @@ class RegionsManager(th.Thread):
 			delete_filename = random.choice(deletable)
 			deletable.remove(delete_filename)
 			os.remove(os.path.join(backup_directory, delete_filename))
+
+
+	def get_backup_filename(self, backup_directory):
+		"""Returns the path for a new savegame backup in `backup_directory`, named by the time it's made. A number is added if a backup was already made in that second (eg. a city pushed right after a neighbour's push synced it), so it doesn't replace that one."""
+
+		name = datetime.now().strftime("%Y%m%d%H%M%S")
+		filename = os.path.join(backup_directory, f"{name}.sc4")
+		number = 1
+		while os.path.exists(filename):
+			filename = os.path.join(backup_directory, f"{name}_{number}.sc4")	# sorts after the one without a number, so the newest is still last
+			number += 1
+		return filename
 
 
 	def sync_neighbors(self, save_id, region, data, coords, savegame, base_hashcode):
@@ -2781,7 +2793,7 @@ class RegionsManager(th.Thread):
 				backup_directory = os.path.join(sc4mp_server_path, "Regions", region, "_Backups", neighbor_coords)
 				os.makedirs(backup_directory, exist_ok=True)
 				self.prune_savegame_backups(backup_directory)
-				shutil.copy(neighbor_filename, os.path.join(backup_directory, datetime.now().strftime("%Y%m%d%H%M%S") + ".sc4"))
+				shutil.copy(neighbor_filename, self.get_backup_filename(backup_directory))
 				os.replace(temp_filename, neighbor_filename)
 
 			except Exception as e:

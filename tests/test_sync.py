@@ -262,5 +262,19 @@ class SyncTest(harness.ServerTestCase):
 			loaded[city] = harness.md5(self.server.savegame_path(*city))
 
 
+	def test_backups_in_the_same_second(self):
+		"""A city's savegame can be backed up several times in a second (eg. a neighbour's push syncs it right before its own push), and every backup is kept."""
+
+		alpha, bravo = (8, 0), (12, 0)
+		self.claim("sync-bravo-7", bravo)
+		self.assertEqual(self.server.push("sync-alpha-7", [self.city(alpha, 1, connections=[(ROAD, CITY_CELLS, 190)], pending=[], deals=[])]), "ok")
+		base = harness.md5(self.server.savegame_path(*bravo))
+		self.assertEqual(self.server.push("sync-bravo-7", [self.city(bravo, 2, connections=[(ROAD, -1, 190)], pending=[], deals=[])], base_hashcodes=[base]), "ok")
+
+		# Its claim, the copy from before the sync, and its push
+		backups = [path for path in (self.server.path / "Regions" / harness.DEFAULT_REGION / "_Backups" / "12_0").iterdir() if path.name != "reset.sc4"]
+		self.assertEqual(len(backups), 3)
+
+
 if __name__ == "__main__":
 	unittest.main()
