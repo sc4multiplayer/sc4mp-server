@@ -418,6 +418,28 @@ class SyncTest(harness.ServerTestCase):
 				self.assertEqual(self.pending(bravo), [change])
 
 
+	def test_broken_push_changes_nothing(self):
+		"""A push the server can't store (here without a budget subfile) is refused before anything is changed: its neighbour
+		doesn't get its new connection, and the city keeps its savegame."""
+
+		alpha, bravo = (8, 20), (12, 20)
+		self.claim("sync-bravo-16", bravo)
+		self.claim("sync-alpha-16", alpha)
+		alpha_savegame = self.server.savegame_path(*alpha)
+		alpha_md5 = harness.md5(alpha_savegame)
+		bravo_md5 = harness.md5(self.server.savegame_path(*bravo))
+
+		# The budget subfile's type ID is changed, so the savegame has no budget subfile
+		push = self.city(alpha, 2, connections=[(ROAD, CITY_CELLS, 80)], pending=[], deals=[])
+		budget_id = bytes.fromhex(harness.BUDGET_SUBFILE)[::-1]
+		push.write_bytes(push.read_bytes().replace(budget_id, bytes(4)))
+
+		self.assertNotEqual(self.server.push("sync-alpha-16", [push]), "ok")
+		self.assertEqual(harness.md5(self.server.savegame_path(*bravo)), bravo_md5)
+		self.assertEqual(self.server.savegame_path(*alpha), alpha_savegame)
+		self.assertEqual(harness.md5(alpha_savegame), alpha_md5)
+
+
 	def test_backups_in_the_same_second(self):
 		"""A city's savegame can be backed up several times in a second (eg. a neighbour's push syncs it right before its own push), and every backup is kept."""
 

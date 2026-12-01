@@ -2328,6 +2328,18 @@ class RegionsManager(th.Thread):
 								# Filter out claims of users who have exhausted their total claims
 								#TODO
 
+								# Filter out savegames the region database can't be updated from (eg. a missing or broken budget subfile).
+								# This is checked before anything is changed, so a broken push can't change its neighbours or the city's savegame.
+								if save_id not in self.outputs:
+									try:
+										savegame.get_cSC4BudgetSimulator()
+										file_md5(savegame.decompress_subfile("2990c1e5"))
+									except Exception as e:
+										print(f"[WARNING] Unable to read the budget or date of \"{savegameCityName}\": {e!r}")
+										self.outputs[save_id] = "Invalid savegame."
+									if savegameSizeX not in (1, 2, 4) or savegameSizeY != savegameSizeX:
+										self.outputs[save_id] = "Invalid city size."
+
 								# Proceed if save push has not been filtered out
 								if save_id not in self.outputs:
 
@@ -2352,29 +2364,6 @@ class RegionsManager(th.Thread):
 										savegame = kept_savegame
 									filename = savegame.filename
 
-									# Delete previous save file if it exists
-									if "filename" in entry and entry["filename"] is not None:
-										previous_filename = os.path.join(sc4mp_server_path, "Regions", region, entry["filename"])
-										if os.path.exists(previous_filename):
-											os.remove(previous_filename)
-
-									# Set new filename
-									new_filename = set_savegame_filename(savegameX, savegameY, savegameCityName, savegameMayorName, savegameModeFlag)
-									new_filename_oldscheme = f"{coords}.sc4"
-
-									# Copy save file from temporary directory to regions directory (use old naming scheme if new one causes an error)
-									destination_directory = os.path.join(sc4mp_server_path, "Regions", region)
-									try:
-										destination = os.path.join(destination_directory, new_filename)
-										if os.path.exists(destination):
-											os.remove(destination)
-										shutil.copy(filename, destination)
-									except Exception:
-										destination = os.path.join(destination_directory, new_filename_oldscheme)
-										if os.path.exists(destination):
-											os.remove(destination)
-										shutil.copy(filename, destination)
-
 									# Copy save file from temporary directory to backup directory
 									backup_directory = os.path.join(sc4mp_server_path, "Regions", region, "_Backups", coords)
 									if not os.path.exists(backup_directory):
@@ -2383,26 +2372,67 @@ class RegionsManager(th.Thread):
 									# Also the savegame as it was pushed, if the server kept something in it, since the mayor may go on playing from it, and their next push must find the savegame it started from (see `sync_neighbors`). Before the stored one, so that one is the newest
 									if kept_deals and base_hashcode is not None:
 										shutil.copy(pushed_filename, self.get_backup_filename(backup_directory))
-									destination = self.get_backup_filename(backup_directory)
-									shutil.copy(filename, destination)
+									shutil.copy(filename, self.get_backup_filename(backup_directory))
 									#TODO delete old backups
 
-									# Set entry values
-									# A city is new if it's established on a tile that never had one: no established savegame (`gamemode`) and no mayor name, which only established cities have
-									founded = savegameModeFlag != 0 and not entry.get("gamemode") and not entry.get("mayor_name")
-									entry["filename"] = new_filename
-									entry["owner"] = user_id
-									entry["modified"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-									entry["reclaimed"] = reclaimed or entry.get("reclaimed", False)
-									entry["synced_deals"] = synced_deals
-									if not synced_deals:
-										entry.pop("synced_deals")
-									if reclaimed:
-										entry["last_mayor_name"] = entry.get("mayor_name", None)
-									set_savegame_data(entry, savegame)
+									# The previous save file, deleted only once the new one is stored and recorded
+									previous_filename = entry.get("filename")
 
-									# Update database
-									self.update_json(data_filename, data)
+									# Set new filename
+									new_filename = set_savegame_filename(savegameX, savegameY, savegameCityName, savegameMayorName, savegameModeFlag)
+									new_filename_oldscheme = f"{coords}.sc4"
+
+									# Copy save file from temporary directory to regions directory (use old naming scheme if new one causes an error)
+									# The copy replaces the old file in one step, so the city always has a whole savegame, even if the server stops midway.
+									destination_directory = os.path.join(sc4mp_server_path, "Regions", region)
+									try:
+										destination = os.path.join(destination_directory, new_filename)
+										self.store_file(filename, destination)
+									except Exception:
+										new_filename = new_filename_oldscheme
+										destination = os.path.join(destination_directory, new_filename)
+										self.store_file(filename, destination)
+
+									# Whether the new file has another name than the previous one (eg. the city was renamed), so both are on disk for now
+									renamed = previous_filename is None or os.path.normcase(previous_filename) != os.path.normcase(new_filename)
+
+									try:
+
+										# Set entry values
+										# A city is new if it's established on a tile that never had one: no established savegame (`gamemode`) and no mayor name, which only established cities have
+										founded = savegameModeFlag != 0 and not entry.get("gamemode") and not entry.get("mayor_name")
+										entry["filename"] = new_filename
+										entry["owner"] = user_id
+										entry["modified"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+										entry["reclaimed"] = reclaimed or entry.get("reclaimed", False)
+										entry["synced_deals"] = synced_deals
+										if not synced_deals:
+											entry.pop("synced_deals")
+										if reclaimed:
+											entry["last_mayor_name"] = entry.get("mayor_name", None)
+										set_savegame_data(entry, savegame)
+
+										# Update database
+										self.update_json(data_filename, data)
+
+									except Exception:
+
+										# The region database still has the previous file, so a new file with another name is removed.
+										# Otherwise the tile would have two savegames, and the game would show two cities on it.
+										if renamed:
+											os.remove(destination)
+										raise
+
+									# Delete previous save file if it has another name
+									# Only now, so a failure before this leaves the city with its previous savegame.
+									# A file that can't be deleted is only reported, since the new savegame is already stored and recorded.
+									if renamed and previous_filename is not None:
+										previous_path = os.path.join(destination_directory, previous_filename)
+										try:
+											if os.path.exists(previous_path):
+												os.remove(previous_path)
+										except Exception as e:
+											print(f"[WARNING] Unable to delete the previous savegame of \"{savegameCityName}\": {e!r}")
 
 									# Mark regions as modified
 									self.regions_modified = True
@@ -2521,6 +2551,25 @@ class RegionsManager(th.Thread):
 			with open(filename, 'w') as file:
 				json.dump(data, file, indent=4)
 			os.unlink(temp_filename)
+
+
+	def store_file(self, source, destination):
+		"""Copies `source` to `destination`, replacing it.
+
+		The copy is written next to the destination first, then put in its place in one step.
+		So a crash or error can't leave the destination missing or only partly written."""
+
+		temp_filename = f"{destination}.tmp"
+		try:
+			shutil.copy(source, temp_filename)
+			with open(temp_filename, "r+b") as file:	# for writing, since Windows can't flush a file opened only for reading
+				file.flush()
+				os.fsync(file.fileno())
+			os.replace(temp_filename, destination)
+		except Exception:
+			if os.path.exists(temp_filename):
+				os.remove(temp_filename)
+			raise
 
 
 	def get_mtime(self):
