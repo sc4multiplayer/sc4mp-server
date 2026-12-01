@@ -2335,10 +2335,16 @@ class RegionsManager(th.Thread):
 									# If that fails, the push is stored as it is, and the neighbours that weren't synced yet aren't
 									synced_neighbors = []
 									kept_savegame = None
+									synced_deals = entry.get("synced_deals", [])
 									try:
-										kept_savegame, synced_neighbors = self.sync_neighbors(save_id, user_id, region, data, coords, savegame, base_hashcode)
+										kept_savegame, synced_neighbors, synced_deals = self.sync_neighbors(save_id, user_id, region, data, coords, savegame, base_hashcode)
 									except Exception as e:
 										print(f"[WARNING] Unable to sync the neighbours of \"{savegameCityName}\": {e!r}")
+
+									# The neighbours' savegames were replaced, so the region database gets their new hashcodes now, in case storing this city fails
+									if synced_neighbors:
+										self.update_json(data_filename, data)
+
 									kept_deals = kept_savegame is not None
 									if kept_deals:
 										savegame.close()
@@ -2384,6 +2390,9 @@ class RegionsManager(th.Thread):
 									entry["owner"] = user_id
 									entry["modified"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 									entry["reclaimed"] = reclaimed or entry.get("reclaimed", False)
+									entry["synced_deals"] = synced_deals
+									if not synced_deals:
+										entry.pop("synced_deals")
 									if reclaimed:
 										entry["last_mayor_name"] = entry.get("mayor_name", None)
 									set_savegame_data(entry, savegame)
@@ -2558,14 +2567,14 @@ class RegionsManager(th.Thread):
 		- none (older launchers, or the game monitor didn't see the city load): the same, except that a push with deals with that neighbour is synced, since the mayor made or kept them
 		Nothing is kept in a city pushed by a mayor who isn't the tile's owner (eg. on a reclaimed tile), since it's another city, without the previous one's deals and connections.
 
-		Returns a copy of the savegame with what was kept (`None` if nothing was), and the coordinates of the neighbours whose savegames were changed. The neighbours are changed one by one, and one that can't be is skipped."""
+		Returns a copy of the savegame with what was kept (`None` if nothing was), the coordinates of the neighbours whose savegames were changed, and the city's new `synced_deals`, which the caller stores with the city, since they're only true once it's stored. The neighbours are changed one by one, and one that can't be is skipped."""
 
 		entry = data[coords]
 
 		region_view = savegame.get_SC4ReadRegionalCity()
 		if region_view["neighborDeals"] is None:
 			print(f"[WARNING] Unable to read the region view of {coords}, so its neighbours aren't synced.")
-			return None, []	# eg. a savegame of another version of SC4
+			return None, [], entry.get("synced_deals", [])	# eg. a savegame of another version of SC4
 		tile = (region_view["tileXLocation"], region_view["tileYLocation"])
 		size = region_view["citySizeX"]
 
@@ -2640,7 +2649,7 @@ class RegionsManager(th.Thread):
 					previous_region_view = previous.get_SC4ReadRegionalCity()
 				if previous_region_view["neighborDeals"] is None or (previous_region_view["tileXLocation"], previous_region_view["tileYLocation"]) != tile:
 					print(f"[WARNING] Unable to read the region view of the server's savegame of {coords}, so its neighbours aren't synced.")
-					return None, []
+					return None, [], entry.get("synced_deals", [])
 				started_from_server = base_hashcode == md5(previous_filename)
 
 		# Otherwise the older savegame of the server's that the push started from, if it's in the backups. Only the newest few are checked, since a mayor plays from a recent one, and every check reads a whole savegame while other pushes wait
@@ -2687,9 +2696,6 @@ class RegionsManager(th.Thread):
 					continue	# the mayor changed them since (eg. cancelled one), so theirs are synced
 				synced.append(neighbor_coords)
 				kept_deals += server_deals
-		entry["synced_deals"] = synced
-		if not synced:
-			entry.pop("synced_deals")
 
 		# Keep those deals as they are on the server, and the connection changes still waiting for this city there (the game makes them when it loads the city, so the ones it hasn't made yet are the ones it didn't load)
 		kept_filename = None
@@ -2838,7 +2844,7 @@ class RegionsManager(th.Thread):
 			kept_savegame = SC4Savegame(kept_filename, error_callback=show_error)
 			kept_savegame.get_SC4ReadRegionalCity()
 
-		return kept_savegame, synced_neighbors
+		return kept_savegame, synced_neighbors, synced
 			
 
 class FileTablesManager(th.Thread):
