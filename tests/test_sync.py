@@ -464,6 +464,29 @@ class SyncTest(harness.ServerTestCase):
 		self.assertIn((POWER, -1, 90, 0), self.pending(bravo))
 
 
+	def test_neighbour_sent_to_newer_launchers_only(self):
+		"""When the server changes a neighbour, its mayor's launcher is sent the city only if it's a newer one. An older launcher
+		(it pushes without base md5s) would replace the savegame while the game may have it open."""
+
+		alpha, bravo = (16, 20), (20, 20)
+		self.claim("sync-bravo-18", bravo)	# from an older launcher
+		listener = self.server.subscribe("sync-bravo-18")
+		self.addCleanup(listener.close)
+		alpha_user = harness.hash_user_id("sync-alpha-18")
+
+		# Alpha builds a road to Bravo. The chat message after it arrives after any event about the push
+		self.assertEqual(self.server.push("sync-alpha-18", [self.city(alpha, 1, connections=[(ROAD, CITY_CELLS, 100)], pending=[], deals=[])]), "ok")
+		self.server.chat("sync-alpha-18", "after the road")
+		listener.wait_for("chat", message="after the road")
+		self.assertEqual([event for event in listener.events if event.get("event") == "save" and event.get("coords") == list(bravo)], [])
+
+		# Bravo pushes from a newer launcher, so the next change is sent
+		base = harness.md5(self.server.savegame_path(*bravo))
+		self.assertEqual(self.server.push("sync-bravo-18", [self.city(bravo, 2, connections=[(ROAD, -1, 100)], pending=[], deals=[])], base_hashcodes=[base]), "ok")
+		self.assertEqual(self.server.push("sync-alpha-18", [self.city(alpha, 2, connections=[(ROAD, CITY_CELLS, 100), (ROAD, CITY_CELLS, 101)], pending=[], deals=[])]), "ok")
+		listener.wait_for("save", coords=list(bravo), user_id=alpha_user)
+
+
 	def test_backups_in_the_same_second(self):
 		"""A city's savegame can be backed up several times in a second (eg. a neighbour's push syncs it right before its own push), and every backup is kept."""
 

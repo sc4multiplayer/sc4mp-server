@@ -2468,7 +2468,15 @@ class RegionsManager(th.Thread):
 									)
 
 									# And for the neighbours the server changed
+									# Not to a neighbour's mayor whose launcher is older or not known yet, since they may have that city open in the game.
+									# An older launcher would replace its savegame while the game has it open, and newer ones are only known once they push.
+									# So a mayor with a newer launcher who hasn't pushed to this server yet only gets the change when the launcher next compares
+									# all savegames (eg. when it reconnects), and the server keeps its change in their next push either way (see `sync_neighbors`).
 									for neighbor_coords in synced_neighbors:
+										neighbor_owner = data[neighbor_coords].get("owner")
+										neighbor_exclude = None
+										if neighbor_owner is not None and not (sc4mp_users_database_manager.get(neighbor_owner) or {}).get("sends_base_hashcodes"):
+											neighbor_exclude = [neighbor_owner]
 										sc4mp_event_channel.push(
 											'save', {
 												'user_id': user_id,
@@ -2476,7 +2484,8 @@ class RegionsManager(th.Thread):
 												'region': region,
 												'coords': tuple(int(value) for value in neighbor_coords.split("_")),
 												'filename': data[neighbor_coords]['filename']
-											}
+											},
+											exclude=neighbor_exclude
 										)
 
 							except Exception as e:
@@ -3417,6 +3426,12 @@ class RequestHandler(BaseRequestHandler):
 
 		# The md5's of the savegames the game loaded, which the pushed ones started from (see `RegionsManager.sync_neighbors`). Older launchers don't send them
 		base_hashcodes = self.headers.get('base_hashcodes')
+
+		# Whether the player's launcher sends them, which newer launchers always do, even when they don't know what the game loaded.
+		# Those launchers can be sent their open city when the server changes it (see `RegionsManager.run`), older ones can't.
+		# Remembered with the user, since the launcher's version header is the same for both.
+		sc4mp_users_database_manager[user_id]["sends_base_hashcodes"] = isinstance(base_hashcodes, list)
+
 		if not isinstance(base_hashcodes, list) or len(base_hashcodes) != len(file_sizes):
 			base_hashcodes = [None] * len(file_sizes)
 
