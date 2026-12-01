@@ -2599,6 +2599,18 @@ class RegionsManager(th.Thread):
 			"""This city's deals with a neighbour."""
 			return [deal for deal in deals[0] + deals[1] if get_deal_coords(deal) == neighbor_coords]
 
+		def get_deal_meanings(deals):
+			"""What deals are, as `(type, seller's tile, buyer's tile)`, with the buying type (eg. buying power) for both sides. The two cities' records of the same deal differ (one buys what the other sells, and the two tiles are swapped), so deals are compared by this, not by their bytes."""
+			meanings = set()
+			for deal in deals:
+				deal_type = struct.unpack_from("<I", deal, 2)[0]
+				other_tile, city_tile = SC4Savegame.get_neighbor_deal_tiles(deal)
+				if deal_type % 2 == 1:
+					meanings.add((deal_type - 1, city_tile, other_tile))	# a selling type, which comes right after its buying type
+				else:
+					meanings.add((deal_type, other_tile, city_tile))
+			return meanings
+
 		def get_neighbor_cell(connection, neighbor_x, neighbor_y, neighbor_size):
 			"""The cell of the neighbour's end of one of this city's connections (`x` and `z` are the cell just outside this city's edge, so the neighbour's is the one just inside it, seen from the neighbour), or `None` if the connection doesn't go to that neighbour."""
 			_, x, z = connection
@@ -2662,11 +2674,11 @@ class RegionsManager(th.Thread):
 			for neighbor_coords in entry.get("synced_deals", []):
 				deals = get_deals(region_view["neighborDeals"], neighbor_coords)
 				server_deals = get_deals(previous_region_view["neighborDeals"], neighbor_coords)
-				if deals == server_deals:
+				if get_deal_meanings(deals) == get_deal_meanings(server_deals):
 					continue	# the push has them, so the mayor has them now
 				if base_hashcode is None and deals:
 					continue	# the mayor made or kept deals with that neighbour
-				if base_region_view is not None and deals != get_deals(base_region_view["neighborDeals"], neighbor_coords):
+				if base_region_view is not None and get_deal_meanings(deals) != get_deal_meanings(get_deals(base_region_view["neighborDeals"], neighbor_coords)):
 					continue	# the mayor changed them since (eg. cancelled one), so theirs are synced
 				synced.append(neighbor_coords)
 				kept_deals += server_deals
@@ -2757,7 +2769,7 @@ class RegionsManager(th.Thread):
 					if neighbor_coords not in synced and len(own_deals) <= self.MAX_SYNCED_DEALS and len(own_deals) == len(set(struct.unpack_from("<I", deal, 2)[0] for deal in own_deals)):
 						neighbor_deals = neighbor_region_view["neighborDeals"][0] + neighbor_region_view["neighborDeals"][1]
 						other_deals = [deal for deal in neighbor_deals if coords not in [city_tiles.get(deal_tile) for deal_tile in SC4Savegame.get_neighbor_deal_tiles(deal)]]
-						if own_deals != [deal for deal in neighbor_deals if deal not in other_deals]:
+						if get_deal_meanings(own_deals) != get_deal_meanings([deal for deal in neighbor_deals if deal not in other_deals]):
 							neighbor_region_view["neighborDeals"] = [other_deals, own_deals]
 							synced_deals = True
 

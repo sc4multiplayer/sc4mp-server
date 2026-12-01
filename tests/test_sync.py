@@ -156,8 +156,8 @@ class SyncTest(harness.ServerTestCase):
 
 
 	def test_cancel_wins_over_neighbours_older_deal(self):
-		"""Alpha cancels its deal while Bravo, which still has it, saves first: the server writes Bravo's deal into Alpha's
-		savegame, but Alpha's push started from before that, and Alpha changed the deal, so the cancel is synced."""
+		"""Alpha cancels its deal while Bravo, which still has it, saves first with a new deal: the server writes Bravo's deals
+		into Alpha's savegame, but Alpha's push started from before that, and Alpha changed the deals, so the cancel is synced."""
 
 		alpha, bravo = (0, 8), (4, 8)
 		alpha_tile, bravo_tile = (3, 9), (4, 9)	# the tiles at each end of the connection, not the cities' top left ones
@@ -169,10 +169,11 @@ class SyncTest(harness.ServerTestCase):
 		self.assertEqual(self.deals_between(bravo, alpha), {BUY_POWER})
 		alpha_base = harness.md5(self.server.savegame_path(*alpha))
 
-		# Bravo, which has the deal, saves (from the server's savegame)
+		# Bravo, which has the deal, saves (from the server's savegame) after buying water from Alpha too
 		bravo_base = harness.md5(self.server.savegame_path(*bravo))
 		buy = deal_record(BUY_POWER, alpha_tile, bravo_tile)
-		self.assertEqual(self.server.push("sync-bravo-3", [self.city(bravo, 2, connections=[(POWER, -1, 140)], pending=[], deals=[buy])], base_hashcodes=[bravo_base]), "ok")
+		buy_water = deal_record(BUY_WATER, alpha_tile, bravo_tile)
+		self.assertEqual(self.server.push("sync-bravo-3", [self.city(bravo, 2, connections=[(POWER, -1, 140)], pending=[], deals=[buy, buy_water])], base_hashcodes=[bravo_base]), "ok")
 		self.assertNotEqual(harness.md5(self.server.savegame_path(*alpha)), alpha_base)
 
 		# Alpha cancels, from the savegame it loaded before Bravo's save
@@ -260,6 +261,30 @@ class SyncTest(harness.ServerTestCase):
 
 			# The mayor goes on playing from what they just saved
 			loaded[city] = harness.md5(self.server.savegame_path(*city))
+
+
+	def test_unchanged_deal_doesnt_rewrite_neighbour(self):
+		"""The two cities' records of the same deal differ (one buys, the other sells, and the tiles are swapped), so a push with a
+		deal the neighbour already has mustn't rewrite the neighbour's savegame."""
+
+		alpha, bravo = (8, 4), (12, 4)
+		alpha_tile, bravo_tile = (11, 5), (12, 5)
+		self.claim("sync-bravo-8", bravo)
+
+		sell = deal_record(SELL_POWER, bravo_tile, alpha_tile)
+		self.assertEqual(self.server.push("sync-alpha-8", [self.city(alpha, 1, connections=[(POWER, CITY_CELLS, 200)], pending=[], deals=[sell])]), "ok")
+		self.assertEqual(self.deals_between(bravo, alpha), {BUY_POWER})
+
+		# Bravo saves with its own record of the deal, then Alpha saves again, both from the server's savegames
+		bravo_base = harness.md5(self.server.savegame_path(*bravo))
+		alpha_base = harness.md5(self.server.savegame_path(*alpha))
+		buy = deal_record(BUY_POWER, alpha_tile, bravo_tile)
+		self.assertEqual(self.server.push("sync-bravo-8", [self.city(bravo, 2, connections=[(POWER, -1, 200)], pending=[], deals=[buy])], base_hashcodes=[bravo_base]), "ok")
+		self.assertEqual(harness.md5(self.server.savegame_path(*alpha)), alpha_base)
+
+		bravo_base = harness.md5(self.server.savegame_path(*bravo))
+		self.assertEqual(self.server.push("sync-alpha-8", [self.city(alpha, 2, connections=[(POWER, CITY_CELLS, 200)], pending=[], deals=[sell])], base_hashcodes=[alpha_base]), "ok")
+		self.assertEqual(harness.md5(self.server.savegame_path(*bravo)), bravo_base)
 
 
 	def test_backups_in_the_same_second(self):
