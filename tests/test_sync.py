@@ -341,6 +341,44 @@ class SyncTest(harness.ServerTestCase):
 		self.assertEqual(self.deals_between(bravo, alpha), set())
 
 
+	def test_removed_connection_not_brought_back_by_older_launcher(self):
+		"""Bravo loads its savegame with a connection waiting for it (SC4 builds it), its mayor removes it and saves from an older
+		launcher, which doesn't send what the game loaded: the server mustn't make the connection wait for Bravo again."""
+
+		alpha, bravo = (8, 16), (12, 16)
+		self.claim("sync-bravo-11", bravo)
+		self.assertEqual(self.server.push("sync-alpha-11", [self.city(alpha, 1, connections=[(ROAD, CITY_CELLS, 240)], pending=[], deals=[])]), "ok")
+		self.assertIn((ROAD, -1, 240, 1), self.pending(bravo))
+
+		self.assertEqual(self.server.push("sync-bravo-11", [self.city(bravo, 2, connections=[], pending=[], deals=[])]), "ok")
+		self.assertNotIn((ROAD, -1, 240, 1), self.pending(bravo))
+
+
+	def test_push_found_after_something_was_kept(self):
+		"""The server keeps a deal in Alpha's push, and Alpha's mayor goes on playing from the savegame they pushed: their next push
+		started from it, so it's found, and the power line they removed since is removed from Bravo too."""
+
+		alpha, bravo = (16, 0), (20, 0)
+		alpha_tile, bravo_tile = (19, 1), (20, 1)
+		self.claim("sync-bravo-12", bravo)
+		self.assertEqual(self.server.push("sync-alpha-12", [self.city(alpha, 1, connections=[(POWER, CITY_CELLS, 250)], pending=[], deals=[])]), "ok")
+		alpha_base = harness.md5(self.server.savegame_path(*alpha))
+
+		# Bravo buys power from Alpha while Alpha is open, so the deal is kept in Alpha's next push
+		buy = deal_record(BUY_POWER, alpha_tile, bravo_tile)
+		bravo_base = harness.md5(self.server.savegame_path(*bravo))
+		self.assertEqual(self.server.push("sync-bravo-12", [self.city(bravo, 2, connections=[(POWER, -1, 250)], pending=[], deals=[buy])], base_hashcodes=[bravo_base]), "ok")
+		push = self.city(alpha, 2, connections=[(POWER, CITY_CELLS, 250)], pending=[], deals=[])
+		pushed = harness.md5(push)
+		self.assertEqual(self.server.push("sync-alpha-12", [push], base_hashcodes=[alpha_base]), "ok")
+		self.assertNotEqual(harness.md5(self.server.savegame_path(*alpha)), pushed)
+
+		# Alpha removes the power line, from the savegame it pushed
+		self.assertEqual(self.server.push("sync-alpha-12", [self.city(alpha, 3, connections=[], pending=[], deals=[])], base_hashcodes=[pushed]), "ok")
+		self.assertIn((POWER, -1, 250, 0), self.pending(bravo))
+		self.assertEqual(self.deals_between(alpha, bravo), {SELL_POWER})
+
+
 	def test_backups_in_the_same_second(self):
 		"""A city's savegame can be backed up several times in a second (eg. a neighbour's push syncs it right before its own push), and every backup is kept."""
 

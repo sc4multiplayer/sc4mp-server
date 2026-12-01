@@ -2346,6 +2346,7 @@ class RegionsManager(th.Thread):
 										self.update_json(data_filename, data)
 
 									kept_deals = kept_savegame is not None
+									pushed_filename = savegame.filename
 									if kept_deals:
 										savegame.close()
 										savegame = kept_savegame
@@ -2379,6 +2380,9 @@ class RegionsManager(th.Thread):
 									if not os.path.exists(backup_directory):
 										os.makedirs(backup_directory)
 									self.prune_savegame_backups(backup_directory)
+									# Also the savegame as it was pushed, if the server kept something in it, since the mayor may go on playing from it, and their next push must find the savegame it started from (see `sync_neighbors`). Before the stored one, so that one is the newest
+									if kept_deals and base_hashcode is not None:
+										shutil.copy(pushed_filename, self.get_backup_filename(backup_directory))
 									destination = self.get_backup_filename(backup_directory)
 									shutil.copy(filename, destination)
 									#TODO delete old backups
@@ -2708,6 +2712,8 @@ class RegionsManager(th.Thread):
 				base_pending = base_region_view["pendingConnections"]	# the game made these when it loaded the city
 			for change in previous_region_view["pendingConnections"]:
 				connection_type, x, z, added = struct.unpack("<IiiB", change)
+				if added and base_region_view is None:
+					continue	# without the savegame the push started from, a connection the city doesn't have is one the game made when it loaded the city and the mayor removed since
 				if change not in pending and change not in base_pending and ((connection_type, x, z) in region_view["neighborConnections"]) != (added != 0):
 					pending.append(change)
 			if deals != region_view["neighborDeals"] or pending != region_view["pendingConnections"]:
