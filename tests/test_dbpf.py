@@ -8,6 +8,7 @@ import shutil
 import struct
 import tempfile
 import unittest
+import unittest.mock
 import zipfile
 from pathlib import Path
 
@@ -176,6 +177,22 @@ class DBPFTest(unittest.TestCase):
 		path.write_bytes(b"PK\x03\x04" + bytes(200))
 		with self.assertRaises(ValueError), contextlib.redirect_stdout(io.StringIO()):
 			SC4Savegame(str(path), error_callback=None)
+
+
+	def test_broken_file_is_closed(self):
+		"""A file whose header or index can't be read is closed, since an open file can't be replaced on Windows (eg. by SC4)."""
+
+		opened = []
+		def record_open(*args, **kwargs):
+			opened.append(open(*args, **kwargs))
+			return opened[-1]
+
+		path = self.directory / "truncated.sc4"
+		path.write_bytes(self.savegames[0].read_bytes()[:40])	# in the middle of the header
+		with self.assertRaises(Exception), contextlib.redirect_stdout(io.StringIO()), unittest.mock.patch("core.dbpf.open", record_open, create=True):
+			SC4Savegame(str(path), error_callback=None)
+		self.assertEqual(len(opened), 1)
+		self.assertTrue(opened[0].closed)
 
 
 	def test_huge_decompressed_data_is_refused(self):
