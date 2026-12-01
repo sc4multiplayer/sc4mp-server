@@ -2538,11 +2538,15 @@ class RegionsManager(th.Thread):
 
 
 	def load_json(self, filename):
-		
+		"""Returns the region database in `filename`, or an empty one if there's no file yet.
+
+		A file that can't be read raises an error, so the push is refused.
+		Otherwise the push would be stored in an empty database, which would then replace the file and lose every other city."""
+
 		try:
 			with open(filename, 'r') as file:
 				return json.load(file)
-		except Exception:
+		except FileNotFoundError:
 			return {}
 
 	
@@ -2555,12 +2559,30 @@ class RegionsManager(th.Thread):
 			file.flush()
 			os.fsync(file.fileno())
 		try:
-			os.replace(temp_filename, filename)
-		except PermissionError:
-			# On Windows, the replace fails while another process or thread has the file open, so fall back to writing in place
-			with open(filename, 'w') as file:
-				json.dump(data, file, indent=4)
+			self.replace_file(temp_filename, filename)
+		except Exception:
 			os.unlink(temp_filename)
+			raise
+
+
+	REPLACE_ATTEMPTS = 20	# times a file is tried to be replaced before giving up (see `replace_file`)
+
+
+	def replace_file(self, source, destination):
+		"""Moves `source` over `destination` in one step, trying again for a moment if it fails with a permission error.
+
+		On Windows, a file can't be replaced while another process or thread has it open (eg. while it's being copied for a download).
+		That's only for a moment, so it's tried again.
+		If it still fails, the error is raised, and the destination is left as it was."""
+
+		for attempt in range(self.REPLACE_ATTEMPTS):
+			try:
+				os.replace(source, destination)
+				return
+			except PermissionError:
+				if attempt == self.REPLACE_ATTEMPTS - 1:
+					raise
+				time.sleep(SC4MP_DELAY)
 
 
 	def store_file(self, source, destination):
@@ -2575,7 +2597,7 @@ class RegionsManager(th.Thread):
 			with open(temp_filename, "r+b") as file:	# for writing, since Windows can't flush a file opened only for reading
 				file.flush()
 				os.fsync(file.fileno())
-			os.replace(temp_filename, destination)
+			self.replace_file(temp_filename, destination)
 		except Exception:
 			if os.path.exists(temp_filename):
 				os.remove(temp_filename)
@@ -2964,7 +2986,7 @@ class RegionsManager(th.Thread):
 				os.makedirs(backup_directory, exist_ok=True)
 				self.prune_savegame_backups(backup_directory)
 				shutil.copy(neighbor_filename, self.get_backup_filename(backup_directory))
-				os.replace(temp_filename, neighbor_filename)
+				self.replace_file(temp_filename, neighbor_filename)
 
 			except Exception as e:
 

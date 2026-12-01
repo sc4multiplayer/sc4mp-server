@@ -108,6 +108,24 @@ class SaveTest(harness.ServerTestCase):
 
 
 
+class BrokenDatabaseTest(harness.ServerTestCase):
+
+	new_server_for_each_test = True	# the test breaks the region database
+
+
+	def test_push_refused_when_region_database_is_broken(self):
+		"""A region database that can't be read refuses pushes, instead of being replaced by one with only the pushed city."""
+
+		path = self.temporary_directory() / "city.sc4"
+		savegame = harness.make_savegame(self.server.savegame_path(0, 0), path, date=1)
+		database = self.server.path / "Regions" / harness.DEFAULT_REGION / "_Database" / "region.json"
+		broken = database.read_text(encoding="utf-8")[:-10]
+		database.write_text(broken, encoding="utf-8")
+
+		self.assertNotEqual(self.server.push("ivan", [savegame]), "ok")
+		self.assertEqual(database.read_text(encoding="utf-8"), broken)
+
+
 class DateSubfileHashesTest(harness.ServerTestCase):
 
 
