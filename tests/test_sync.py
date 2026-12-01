@@ -33,10 +33,10 @@ def read_region_view(path):
 			return savegame.get_SC4ReadRegionalCity()
 
 
-def deal_record(deal_type, other_tile, city_tile, amount=1000):
+def deal_record(deal_type, other_tile, city_tile, amount=1000, price=151):
 	"""A deal as SC4 saves it in a region view, from the side of the city at `city_tile`."""
 
-	return struct.pack("<HIiiiiqiiiiiiIII", 5, deal_type, other_tile[0], other_tile[1], amount, amount, 151, 2, city_tile[0], city_tile[1], 1000, 0, amount, 2451590, 2451589, 2451954) + struct.pack("<HI", 2, 0) + struct.pack("<I", 2451590)
+	return struct.pack("<HIiiiiqiiiiiiIII", 5, deal_type, other_tile[0], other_tile[1], amount, amount, price, 2, city_tile[0], city_tile[1], 1000, 0, amount, 2451590, 2451589, 2451954) + struct.pack("<HI", 2, 0) + struct.pack("<I", 2451590)
 
 
 def connection_record(connection_type, x, z):
@@ -377,6 +377,45 @@ class SyncTest(harness.ServerTestCase):
 		self.assertEqual(self.server.push("sync-alpha-12", [self.city(alpha, 3, connections=[], pending=[], deals=[])], base_hashcodes=[pushed]), "ok")
 		self.assertIn((POWER, -1, 250, 0), self.pending(bravo))
 		self.assertEqual(self.deals_between(alpha, bravo), {SELL_POWER})
+
+
+	def test_absurd_deals_not_synced(self):
+		"""A deal with an amount or price no real city has (a broken or malicious savegame) isn't copied into the neighbour's savegame."""
+
+		alpha, bravo = (16, 4), (20, 4)
+		alpha_tile, bravo_tile = (19, 5), (20, 5)
+		self.claim("sync-bravo-13", bravo)
+
+		for date, sell in enumerate([deal_record(SELL_POWER, bravo_tile, alpha_tile, amount=2000000), deal_record(SELL_POWER, bravo_tile, alpha_tile, amount=-1), deal_record(SELL_POWER, bravo_tile, alpha_tile, price=-151)], 1):
+			with self.subTest(date=date):
+				self.assertEqual(self.server.push("sync-alpha-13", [self.city(alpha, date, connections=[(POWER, CITY_CELLS, 60)], pending=[], deals=[sell])]), "ok")
+				self.assertEqual(self.deals_between(bravo, alpha), set())
+
+		sell = deal_record(SELL_POWER, bravo_tile, alpha_tile)
+		self.assertEqual(self.server.push("sync-alpha-13", [self.city(alpha, 4, connections=[(POWER, CITY_CELLS, 60)], pending=[], deals=[sell])]), "ok")
+		self.assertEqual(self.deals_between(bravo, alpha), {BUY_POWER})
+
+
+	def test_connections_synced_at_once_are_capped(self):
+		"""No more than a whole border's worth of connection changes reach a neighbour from one push."""
+
+		alpha, bravo = (16, 8), (20, 8)
+		self.claim("sync-bravo-14", bravo)
+		connections = [(ROAD, CITY_CELLS, z) for z in range(CITY_CELLS)] + [(POWER, CITY_CELLS, z) for z in range(44)]
+		self.assertEqual(self.server.push("sync-alpha-14", [self.city(alpha, 1, connections=connections, pending=[], deals=[])]), "ok")
+		self.assertEqual(len(self.pending(bravo)), 256)
+
+
+	def test_connection_change_replaces_waiting_one(self):
+		"""A connection made and removed again before the neighbour is loaded leaves one change waiting for it, not one for each push."""
+
+		alpha, bravo = (16, 12), (20, 12)
+		self.claim("sync-bravo-15", bravo)
+		for date, connections, change in [(1, [(ROAD, CITY_CELLS, 70)], (ROAD, -1, 70, 1)), (2, [], (ROAD, -1, 70, 0)), (3, [(ROAD, CITY_CELLS, 70)], (ROAD, -1, 70, 1))]:
+			with self.subTest(date=date):
+				base = harness.md5(self.server.savegame_path(*alpha))
+				self.assertEqual(self.server.push("sync-alpha-15", [self.city(alpha, date, connections=connections, pending=[], deals=[])], base_hashcodes=[base]), "ok")
+				self.assertEqual(self.pending(bravo), [change])
 
 
 	def test_backups_in_the_same_second(self):

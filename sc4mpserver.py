@@ -2531,6 +2531,10 @@ class RegionsManager(th.Thread):
 	# The connection types that are networks SC4 builds at the border (rail, road, highway, power line, pipe, subway, light rail, avenue, street, monorail, ground highway), not ferries
 	NETWORK_CONNECTION_TYPES = (1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12)
 	MAX_SYNCED_DEALS = 6	# deals between two cities: one of each type (buying and selling power, water and garbage)
+	MAX_SYNCED_CONNECTIONS = 256	# connection changes synced to one neighbour in one push: one for each cell of the longest border two cities can share (4 tiles of 64 cells). More than a mayor makes between saves, even a whole border of connections the first time a city is pushed, but a broken or malicious push can't fill the neighbour's list
+	MAX_DEAL_AMOUNT = 1_000_000	# of a deal synced to a neighbour (eg. power). The deals of real savegames are for 1,000, so this is far more than a real city's, but not an amount that breaks the neighbour's budget
+	MAX_DEAL_PRICE = 1_000_000	# of a deal synced to a neighbour. The deals of real savegames cost 151
+	MAX_DEAL_SIZE = 1024	# bytes of a deal synced to a neighbour. Real ones are 76 bytes, with no properties, so a bigger one carries other data in its properties
 	KEPT_RECENT_BACKUPS = 10	# a city's newest savegame backups, which a mayor's next push may have started from (see `sync_neighbors`)
 
 
@@ -2612,6 +2616,12 @@ class RegionsManager(th.Thread):
 		def get_deals(deals, neighbor_coords):
 			"""This city's deals with a neighbour."""
 			return [deal for deal in deals[0] + deals[1] if get_deal_coords(deal) == neighbor_coords]
+
+		def is_valid_deal(deal):
+			"""Whether a deal of this city can be copied into a neighbour's savegame: its amount, price and size are ones a real city's deal can have. The pushed savegame comes from a player, so a broken or malicious one mustn't give the neighbour a deal that costs or pays an absurd amount."""
+			amount = struct.unpack_from("<i", deal, 14)[0]
+			price = struct.unpack_from("<q", deal, 22)[0]
+			return 0 <= amount <= self.MAX_DEAL_AMOUNT and 0 <= price <= self.MAX_DEAL_PRICE and len(deal) <= self.MAX_DEAL_SIZE
 
 		def get_deal_meanings(deals):
 			"""What deals are, as `(type, seller's tile, buyer's tile)`, with the buying type (eg. buying power) for both sides. The two cities' records of the same deal differ (one buys what the other sells, and the two tiles are swapped), so deals are compared by this, not by their bytes."""
@@ -2783,7 +2793,10 @@ class RegionsManager(th.Thread):
 					# Its deals with this city are made the same as this city's deals with it, unless the server's are kept (see above). Like SC4, the deals with other cities go in the first list and the ones with this city in the second
 					synced_deals = False
 					own_deals = get_deals(region_view["neighborDeals"], neighbor_coords)
-					if neighbor_coords not in synced and len(own_deals) <= self.MAX_SYNCED_DEALS and len(own_deals) == len(set(struct.unpack_from("<I", deal, 2)[0] for deal in own_deals)):
+					refused = len(own_deals) > self.MAX_SYNCED_DEALS or len(own_deals) != len(set(struct.unpack_from("<I", deal, 2)[0] for deal in own_deals)) or not all(is_valid_deal(deal) for deal in own_deals)
+					if refused:
+						print(f"[WARNING] The deals of {coords} with {neighbor_coords} aren't ones a real city has (too many, two of a type, or an amount, price or size out of range), so they aren't synced.")
+					if neighbor_coords not in synced and not refused:
 						neighbor_deals = neighbor_region_view["neighborDeals"][0] + neighbor_region_view["neighborDeals"][1]
 						other_deals = [deal for deal in neighbor_deals if coords not in [city_tiles.get(deal_tile) for deal_tile in SC4Savegame.get_neighbor_deal_tiles(deal)]]
 						if get_deal_meanings(own_deals) != get_deal_meanings([deal for deal in neighbor_deals if deal not in other_deals]):
@@ -2808,9 +2821,17 @@ class RegionsManager(th.Thread):
 								changes.append(struct.pack("<IiiB", connection[0], neighbor_cell[0], neighbor_cell[1], added))
 								waiting[neighbor_connection] = added != 0
 
+					if len(changes) > self.MAX_SYNCED_CONNECTIONS:
+						print(f"[WARNING] {coords} made or removed {len(changes)} connections to {neighbor_coords} since it was last pushed, so only the first {self.MAX_SYNCED_CONNECTIONS} are synced.")
+						changes = changes[:self.MAX_SYNCED_CONNECTIONS]
+
 					if not synced_deals and not changes:
 						continue
-					neighbor_region_view["pendingConnections"] = neighbor_region_view["pendingConnections"] + changes
+
+					# A change replaces the one still waiting for the same connection (eg. a connection removed before the neighbour got it), so the list doesn't grow with every push
+					changed = set(struct.unpack("<IiiB", change)[:3] for change in changes)
+					pending = [change for change in neighbor_region_view["pendingConnections"] if struct.unpack("<IiiB", change)[:3] not in changed]
+					neighbor_region_view["pendingConnections"] = pending + changes
 					neighbor.write_SC4ReadRegionalCity(temp_filename)
 
 				# Never replace a savegame with one that can't be read
