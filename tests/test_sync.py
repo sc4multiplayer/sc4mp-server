@@ -82,8 +82,8 @@ def replace_lists(path, connections=None, pending=None, deals=None):
 	return data[:connections_start] + new_connections + new_pending + data[pending_end:deals_start] + new_deals + data[deals_end:]
 
 
-class SyncTest(harness.ServerTestCase):
-	"""Each test uses its own pair of cities side by side, so they don't affect each other."""
+class SyncTestCase(harness.ServerTestCase):
+	"""What the tests of syncing neighbours use."""
 
 	server_config = {"RULES": {"claim_duration": 0}}	# so a test can take over another mayor's city right away
 
@@ -133,6 +133,10 @@ class SyncTest(harness.ServerTestCase):
 		"""Claims the city at `tile` for `user`, without connections or deals."""
 
 		self.assertEqual(self.server.push(user, [self.city(tile, 1, connections=[], pending=[], deals=[])]), "ok")
+
+
+class SyncTest(SyncTestCase):
+	"""Each test uses its own pair of cities side by side, so they don't affect each other."""
 
 
 	def test_new_connection_reaches_neighbour(self):
@@ -511,6 +515,28 @@ class SyncTest(harness.ServerTestCase):
 		# Its claim, the copy from before the sync, and its push
 		backups = [path for path in (self.server.path / "Regions" / harness.DEFAULT_REGION / "_Backups" / "12_0").iterdir() if path.name != "reset.sc4"]
 		self.assertEqual(len(backups), 3)
+
+
+class MoreSyncTest(SyncTestCase):
+	"""Like `SyncTest`, with a server of its own, since every pair of cities of the default region is used there."""
+
+
+	def test_kept_change_replaces_waiting_one(self):
+		"""A connection change the server keeps in a push replaces the one still waiting in the push for the same connection, so
+		the city doesn't get both."""
+
+		alpha, bravo = (0, 0), (4, 0)
+		self.claim("merge-alpha-1", alpha)
+		alpha_base = harness.md5(self.server.savegame_path(*alpha))
+
+		# Bravo builds a road to Alpha while Alpha is open
+		bravo_base = harness.md5(self.server.savegame_path(*bravo))
+		self.assertEqual(self.server.push("merge-bravo-1", [self.city(bravo, 1, connections=[(ROAD, -1, 100)], pending=[], deals=[])], base_hashcodes=[bravo_base]), "ok")
+		self.assertEqual(self.pending(alpha), [(ROAD, CITY_CELLS, 100, 1)])
+
+		# Alpha's push still has a removal of that road waiting
+		self.assertEqual(self.server.push("merge-alpha-1", [self.city(alpha, 2, connections=[], pending=[(ROAD, CITY_CELLS, 100, 0)], deals=[])], base_hashcodes=[alpha_base]), "ok")
+		self.assertEqual(self.pending(alpha), [(ROAD, CITY_CELLS, 100, 1)])
 
 
 class BackupOrderTest(unittest.TestCase):

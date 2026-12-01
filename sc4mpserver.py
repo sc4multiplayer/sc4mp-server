@@ -2374,7 +2374,6 @@ class RegionsManager(th.Thread):
 									if kept_deals and base_hashcode is not None:
 										shutil.copy(pushed_filename, self.get_backup_filename(backup_directory))
 									shutil.copy(filename, self.get_backup_filename(backup_directory))
-									#TODO delete old backups
 
 									# The previous save file, deleted only once the new one is stored and recorded
 									previous_filename = entry.get("filename")
@@ -2406,9 +2405,10 @@ class RegionsManager(th.Thread):
 										entry["owner"] = user_id
 										entry["modified"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 										entry["reclaimed"] = reclaimed or entry.get("reclaimed", False)
-										entry["synced_deals"] = synced_deals
-										if not synced_deals:
-											entry.pop("synced_deals")
+										if synced_deals:
+											entry["synced_deals"] = synced_deals
+										else:
+											entry.pop("synced_deals", None)
 										if reclaimed:
 											entry["last_mayor_name"] = entry.get("mayor_name", None)
 										set_savegame_data(entry, savegame)
@@ -2846,6 +2846,9 @@ class RegionsManager(th.Thread):
 				if added and base_region_view is None:
 					continue	# without the savegame the push started from, a connection the city doesn't have is one the game made when it loaded the city and the mayor removed since
 				if change not in pending and change not in base_pending and ((connection_type, x, z) in region_view["neighborConnections"]) != (added != 0):
+					# It replaces a change still waiting in the push for the same connection, like for the neighbours below.
+					# The server's change is the newer one: the push only has what the city had when it was loaded or last synced in game.
+					pending = [other for other in pending if struct.unpack("<IiiB", other)[:3] != (connection_type, x, z)]
 					pending.append(change)
 			if deals != region_view["neighborDeals"] or pending != region_view["pendingConnections"]:
 				region_view["neighborDeals"] = deals
