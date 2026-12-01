@@ -2408,9 +2408,9 @@ class RegionsManager(th.Thread):
 										}
 									self.outputs[save_id] = "ok"
 
-									# Push channel event. Also to the mayor who pushed it if the server kept something in it (see `sync_neighbors`), so their launcher downloads it
+									# Push channel event. Also to the mayor who pushed it if the server kept something in it (see `sync_neighbors`), so their launcher downloads it. Not with older launchers (no `base_hashcode`), which would replace the city's savegame while the game has it open
 									exclude = [user_id]
-									if kept_deals:
+									if kept_deals and base_hashcode is not None:
 										exclude = None
 									sc4mp_event_channel.push(
 										'save', {

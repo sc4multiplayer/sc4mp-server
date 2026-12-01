@@ -287,6 +287,39 @@ class SyncTest(harness.ServerTestCase):
 		self.assertEqual(harness.md5(self.server.savegame_path(*bravo)), bravo_base)
 
 
+	def test_kept_city_sent_to_newer_launchers_only(self):
+		"""When the server keeps something in a pushed city, the mayor's launcher is sent the city so it downloads it, but not an older
+		launcher's (no base md5), which would replace the city's savegame while the game has it open."""
+
+		alpha, bravo = (8, 8), (12, 8)
+		alpha_tile, bravo_tile = (11, 9), (12, 9)
+		self.claim("sync-alpha-9", alpha)
+		listener = self.server.subscribe("sync-alpha-9")
+		self.addCleanup(listener.close)
+
+		# Bravo buys power from Alpha while Alpha is open
+		buy = deal_record(BUY_POWER, alpha_tile, bravo_tile)
+		bravo_base = harness.md5(self.server.savegame_path(*bravo))
+		self.assertEqual(self.server.push("sync-bravo-9", [self.city(bravo, 1, connections=[(POWER, -1, 210)], pending=[], deals=[buy])], base_hashcodes=[bravo_base]), "ok")
+
+		# Alpha saves from an older launcher without the deal, which is kept, and a new road, which is synced to Bravo after
+		self.assertEqual(self.server.push("sync-alpha-9", [self.city(alpha, 2, connections=[(POWER, CITY_CELLS, 210), (ROAD, CITY_CELLS, 220)], pending=[], deals=[])]), "ok")
+		self.assertEqual(self.deals_between(alpha, bravo), {SELL_POWER})
+		alpha_user = harness.hash_user_id("sync-alpha-9")
+		listener.wait_for("save", coords=[12, 8], user_id=alpha_user)
+		self.assertEqual([event for event in listener.events if event.get("event") == "save" and event.get("coords") == [8, 8] and event.get("user_id") == alpha_user], [])
+
+		# Bravo buys water too, and Alpha saves again, from a newer launcher, from before that
+		alpha_base = harness.md5(self.server.savegame_path(*alpha))
+		bravo_base = harness.md5(self.server.savegame_path(*bravo))
+		buy_water = deal_record(BUY_WATER, alpha_tile, bravo_tile)
+		self.assertEqual(self.server.push("sync-bravo-9", [self.city(bravo, 2, connections=[(POWER, -1, 210), (ROAD, -1, 220)], pending=[], deals=[buy, buy_water])], base_hashcodes=[bravo_base]), "ok")
+		sell = deal_record(SELL_POWER, bravo_tile, alpha_tile)
+		self.assertEqual(self.server.push("sync-alpha-9", [self.city(alpha, 3, connections=[(POWER, CITY_CELLS, 210), (ROAD, CITY_CELLS, 220)], pending=[], deals=[sell])], base_hashcodes=[alpha_base]), "ok")
+		self.assertEqual(self.deals_between(alpha, bravo), {SELL_POWER, SELL_WATER})
+		listener.wait_for("save", coords=[8, 8], user_id=alpha_user)
+
+
 	def test_backups_in_the_same_second(self):
 		"""A city's savegame can be backed up several times in a second (eg. a neighbour's push syncs it right before its own push), and every backup is kept."""
 
