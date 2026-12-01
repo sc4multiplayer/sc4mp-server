@@ -2642,12 +2642,13 @@ class RegionsManager(th.Thread):
 					return None, []
 				started_from_server = base_hashcode == md5(previous_filename)
 
-		# Otherwise the older savegame of the server's that the push started from, if it's in the backups
+		# Otherwise the older savegame of the server's that the push started from, if it's in the backups. Only the newest few are checked, since a mayor plays from a recent one, and every check reads a whole savegame while other pushes wait
 		base_region_view = None
 		if not started_from_server and base_hashcode is not None:
 			backup_directory = os.path.join(sc4mp_server_path, "Regions", region, "_Backups", coords)
 			if os.path.isdir(backup_directory):
-				for backup_filename in sorted(os.listdir(backup_directory), reverse=True):
+				backup_filenames = sorted(filename for filename in os.listdir(backup_directory) if filename != "reset.sc4")	# named by the time they were made
+				for backup_filename in reversed(backup_filenames[-self.KEPT_RECENT_BACKUPS:]):
 					backup_path = os.path.join(backup_directory, backup_filename)
 					if os.path.isfile(backup_path) and md5(backup_path) == base_hashcode:
 						with SC4Savegame(backup_path, error_callback=show_error) as base:
