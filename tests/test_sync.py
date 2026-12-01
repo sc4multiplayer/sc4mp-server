@@ -385,19 +385,26 @@ class SyncTest(harness.ServerTestCase):
 
 
 	def test_absurd_deals_not_synced(self):
-		"""A deal with an amount or price no real city has (a broken or malicious savegame) isn't copied into the neighbour's savegame."""
+		"""A deal with an amount or price no real city has, or that isn't the size of a real one (a broken or malicious savegame), isn't
+		copied into the neighbour's savegame."""
 
 		alpha, bravo = (16, 4), (20, 4)
 		alpha_tile, bravo_tile = (19, 5), (20, 5)
 		self.claim("sync-bravo-13", bravo)
 
-		for date, sell in enumerate([deal_record(SELL_POWER, bravo_tile, alpha_tile, amount=2000000), deal_record(SELL_POWER, bravo_tile, alpha_tile, amount=-1), deal_record(SELL_POWER, bravo_tile, alpha_tile, price=-151)], 1):
+		# The amount at 50 only, and a deal with a property (a value of 4 bytes), which the region view can still be read with
+		sell = deal_record(SELL_POWER, bravo_tile, alpha_tile)
+		late_amount = sell[:50] + struct.pack("<i", 2000000) + sell[54:]
+		with_property = sell[:66] + struct.pack("<HI", 2, 1) + bytes(12) + bytes([3, 0, 0, 0]) + bytes(4) + sell[72:]
+
+		absurd = [deal_record(SELL_POWER, bravo_tile, alpha_tile, amount=2000000), deal_record(SELL_POWER, bravo_tile, alpha_tile, amount=-1), deal_record(SELL_POWER, bravo_tile, alpha_tile, price=-151), late_amount, with_property]
+		for date, sell in enumerate(absurd, 1):
 			with self.subTest(date=date):
 				self.assertEqual(self.server.push("sync-alpha-13", [self.city(alpha, date, connections=[(POWER, CITY_CELLS, 60)], pending=[], deals=[sell])]), "ok")
 				self.assertEqual(self.deals_between(bravo, alpha), set())
 
 		sell = deal_record(SELL_POWER, bravo_tile, alpha_tile)
-		self.assertEqual(self.server.push("sync-alpha-13", [self.city(alpha, 4, connections=[(POWER, CITY_CELLS, 60)], pending=[], deals=[sell])]), "ok")
+		self.assertEqual(self.server.push("sync-alpha-13", [self.city(alpha, len(absurd) + 1, connections=[(POWER, CITY_CELLS, 60)], pending=[], deals=[sell])]), "ok")
 		self.assertEqual(self.deals_between(bravo, alpha), {BUY_POWER})
 
 

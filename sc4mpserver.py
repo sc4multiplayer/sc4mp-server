@@ -2593,7 +2593,7 @@ class RegionsManager(th.Thread):
 	MAX_SYNCED_CONNECTIONS = 256	# connection changes synced to one neighbour in one push: one for each cell of the longest border two cities can share (4 tiles of 64 cells). More than a mayor makes between saves, even a whole border of connections the first time a city is pushed, but a broken or malicious push can't fill the neighbour's list
 	MAX_DEAL_AMOUNT = 1_000_000	# of a deal synced to a neighbour (eg. power). The deals of real savegames are for 1,000, so this is far more than a real city's, but not an amount that breaks the neighbour's budget
 	MAX_DEAL_PRICE = 1_000_000	# of a deal synced to a neighbour. The deals of real savegames cost 151
-	MAX_DEAL_SIZE = 1024	# bytes of a deal synced to a neighbour. Real ones are 76 bytes, with no properties, so a bigger one carries other data in its properties
+	DEAL_SIZE = 76	# bytes of a deal synced to a neighbour: the size of real ones, which have no properties, so a deal can't carry other data in them
 	KEPT_RECENT_BACKUPS = 10	# a city's newest savegame backups, which pruning never deletes, since a mayor's next push may have started from one (see `sync_neighbors`)
 
 
@@ -2705,10 +2705,20 @@ class RegionsManager(th.Thread):
 			return [deal for deal in deals[0] + deals[1] if get_deal_coords(deal) == neighbor_coords]
 
 		def is_valid_deal(deal):
-			"""Whether a deal of this city can be copied into a neighbour's savegame: its amount, price and size are ones a real city's deal can have. The pushed savegame comes from a player, so a broken or malicious one mustn't give the neighbour a deal that costs or pays an absurd amount."""
-			amount = struct.unpack_from("<i", deal, 14)[0]
+			"""Whether a deal of this city can be copied into a neighbour's savegame: it looks exactly like a real city's deal.
+
+			The pushed savegame comes from a player, so a broken or malicious one mustn't give the neighbour a deal that costs or pays
+			an absurd amount, or that carries other data in its properties.
+			Real deals are 76 bytes, with no properties: the count of properties (after their list's version, at 66) is 0.
+			Their amounts (at 14, 18 and 50) and their price (at 22) must be ones a real city's deal can have."""
+			if len(deal) != self.DEAL_SIZE or struct.unpack_from("<I", deal, 68)[0] != 0:
+				return False
+			for offset in (14, 18, 50):
+				amount = struct.unpack_from("<i", deal, offset)[0]
+				if not 0 <= amount <= self.MAX_DEAL_AMOUNT:
+					return False
 			price = struct.unpack_from("<q", deal, 22)[0]
-			return 0 <= amount <= self.MAX_DEAL_AMOUNT and 0 <= price <= self.MAX_DEAL_PRICE and len(deal) <= self.MAX_DEAL_SIZE
+			return 0 <= price <= self.MAX_DEAL_PRICE
 
 		def get_deal_meanings(deals):
 			"""What deals are, as `(type, seller's tile, buyer's tile)`, with the buying type (eg. buying power) for both sides. The two cities' records of the same deal differ (one buys what the other sells, and the two tiles are swapped), so deals are compared by this, not by their bytes."""
@@ -2896,7 +2906,7 @@ class RegionsManager(th.Thread):
 					own_deals = get_deals(region_view["neighborDeals"], neighbor_coords)
 					refused = len(own_deals) > self.MAX_SYNCED_DEALS or len(own_deals) != len(set(struct.unpack_from("<I", deal, 2)[0] for deal in own_deals)) or not all(is_valid_deal(deal) for deal in own_deals)
 					if refused:
-						print(f"[WARNING] The deals of {coords} with {neighbor_coords} aren't ones a real city has (too many, two of a type, or an amount, price or size out of range), so they aren't synced.")
+						print(f"[WARNING] The deals of {coords} with {neighbor_coords} aren't ones a real city has (too many, two of a type, an amount or price out of range, or not the size of a real deal), so they aren't synced.")
 					if neighbor_coords not in synced and not refused:
 						neighbor_deals = neighbor_region_view["neighborDeals"][0] + neighbor_region_view["neighborDeals"][1]
 						other_deals = [deal for deal in neighbor_deals if coords not in [city_tiles.get(deal_tile) for deal_tile in SC4Savegame.get_neighbor_deal_tiles(deal)]]
