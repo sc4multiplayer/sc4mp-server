@@ -2620,13 +2620,24 @@ class RegionsManager(th.Thread):
 		if maximum is None:
 			return
 		kept = min(self.KEPT_RECENT_BACKUPS, max(maximum - 1, 0))	# within the maximum, with room for `reset.sc4`
-		filenames = sorted(filename for filename in os.listdir(backup_directory) if filename != "reset.sc4")	# named by the time they were made
+		filenames = self.get_backup_filenames(backup_directory)
 		deletable = filenames[:len(filenames) - kept]
 		while deletable and len(os.listdir(backup_directory)) > maximum:
 			delete_filename = random.choice(deletable)
 			deletable.remove(delete_filename)
 			os.remove(os.path.join(backup_directory, delete_filename))
 			self.md5s.pop(os.path.join(backup_directory, delete_filename), None)
+
+
+	def get_backup_filenames(self, backup_directory):
+		"""Returns the names of the savegame backups in `backup_directory`, oldest first, without `reset.sc4`.
+
+		They're sorted by when they were written, not by name.
+		The names are in local time, so they go back an hour when the clocks change.
+		Backups written within the same moment are sorted by name, which numbers them in order (see `get_backup_filename`)."""
+
+		filenames = [filename for filename in os.listdir(backup_directory) if filename != "reset.sc4"]
+		return sorted(filenames, key=lambda filename: (os.path.getmtime(os.path.join(backup_directory, filename)), filename))
 
 
 	def get_backup_filename(self, backup_directory):
@@ -2636,7 +2647,7 @@ class RegionsManager(th.Thread):
 		filename = os.path.join(backup_directory, f"{name}.sc4")
 		number = 1
 		while os.path.exists(filename):
-			filename = os.path.join(backup_directory, f"{name}_{number}.sc4")	# sorts after the one without a number, so the newest is still last
+			filename = os.path.join(backup_directory, f"{name}_{number:03}.sc4")	# padded, so _010 sorts after _002
 			number += 1
 		return filename
 
@@ -2750,8 +2761,7 @@ class RegionsManager(th.Thread):
 		if not started_from_server and base_hashcode is not None:
 			backup_directory = os.path.join(sc4mp_server_path, "Regions", region, "_Backups", coords)
 			if os.path.isdir(backup_directory):
-				backup_filenames = sorted(filename for filename in os.listdir(backup_directory) if filename != "reset.sc4")	# named by the time they were made
-				for backup_filename in reversed(backup_filenames):
+				for backup_filename in reversed(self.get_backup_filenames(backup_directory)):
 					backup_path = os.path.join(backup_directory, backup_filename)
 					if os.path.isfile(backup_path) and self.get_md5(backup_path) == base_hashcode:
 						with SC4Savegame(backup_path, error_callback=show_error) as base:
