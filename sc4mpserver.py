@@ -2336,7 +2336,7 @@ class RegionsManager(th.Thread):
 									synced_neighbors = []
 									kept_savegame = None
 									try:
-										kept_savegame, synced_neighbors = self.sync_neighbors(save_id, region, data, coords, savegame, base_hashcode)
+										kept_savegame, synced_neighbors = self.sync_neighbors(save_id, user_id, region, data, coords, savegame, base_hashcode)
 									except Exception as e:
 										print(f"[WARNING] Unable to sync the neighbours of \"{savegameCityName}\": {e!r}")
 									kept_deals = kept_savegame is not None
@@ -2548,7 +2548,7 @@ class RegionsManager(th.Thread):
 		return filename
 
 
-	def sync_neighbors(self, save_id, region, data, coords, savegame, base_hashcode):
+	def sync_neighbors(self, save_id, user_id, region, data, coords, savegame, base_hashcode):
 		"""When SC4 saves a city, it also rewrites the neighbours' savegames: their deals with the saved city (eg. buying its power), and the connections (eg. a power line) made or removed at their border, which SC4 builds or removes on their side when they're next loaded. Only the saved city is pushed, so on the server a deal cancelled in one city would come back from the other's savegame, and a neighbour would never get its end of a connection. So the server makes the same changes to the neighbours' savegames, worked out from the pushed savegame, and only for the cities along its edges.
 
 		A mayor may have had their city open while a neighbour changed the deals with it on the server, so their push doesn't have the change. The launcher sends the md5 of the savegame the game had when it saved (`base_hashcode`): the one it loaded, or a later copy from the server whose changes the SC4MP DLL made in game:
@@ -2556,6 +2556,7 @@ class RegionsManager(th.Thread):
 		- an older one of the server's, found in the backups: the deals the mayor changed since are synced, and the ones the server changed since (`synced_deals`) that the mayor didn't are kept as they are on the server, also in the pushed savegame. So are the connection changes still waiting for the city there, other than the ones the game already made when it loaded it, and the connections the mayor removed since are removed from the neighbours
 		- another one: the deals the server changed since are kept as they are on the server, and so are the connection changes still waiting for the city there
 		- none (older launchers, or the game monitor didn't see the city load): the same, except that a push with deals with that neighbour is synced, since the mayor made or kept them
+		Nothing is kept in a city pushed by a mayor who isn't the tile's owner (eg. on a reclaimed tile), since it's another city, without the previous one's deals and connections.
 
 		Returns a copy of the savegame with what was kept (`None` if nothing was), and the coordinates of the neighbours whose savegames were changed. The neighbours are changed one by one, and one that can't be is skipped."""
 
@@ -2668,10 +2669,13 @@ class RegionsManager(th.Thread):
 					waiting.discard((connection_type, x, z))
 			return waiting
 
+		# Whether to keep what the server changed in this city since it was loaded: not if the push started from the server's savegame (it has the changes), or if it's from another mayor (eg. on a reclaimed tile), whose city isn't the one the server changed
+		keep = not started_from_server and entry.get("owner") == user_id
+
 		# The neighbours whose deals with this city the server changed since it was last pushed from the server's savegame, and which of those deals are kept as they are on the server
 		synced = []
 		kept_deals = []
-		if not started_from_server:
+		if keep:
 			for neighbor_coords in entry.get("synced_deals", []):
 				deals = get_deals(region_view["neighborDeals"], neighbor_coords)
 				server_deals = get_deals(previous_region_view["neighborDeals"], neighbor_coords)
@@ -2689,7 +2693,7 @@ class RegionsManager(th.Thread):
 
 		# Keep those deals as they are on the server, and the connection changes still waiting for this city there (the game makes them when it loads the city, so the ones it hasn't made yet are the ones it didn't load)
 		kept_filename = None
-		if not started_from_server:
+		if keep:
 			deals = [[deal for deal in deals_list if get_deal_coords(deal) not in synced] for deals_list in region_view["neighborDeals"]]
 			deals[1] += kept_deals
 			pending = list(region_view["pendingConnections"])

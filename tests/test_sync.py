@@ -80,6 +80,8 @@ def replace_lists(path, connections=None, pending=None, deals=None):
 class SyncTest(harness.ServerTestCase):
 	"""Each test uses its own pair of cities side by side, so they don't affect each other."""
 
+	server_config = {"RULES": {"claim_duration": 0}}	# so a test can take over another mayor's city right away
+
 
 	def city(self, tile, date, connections=None, pending=None, deals=None, mayor=None):
 		"""A savegame of the city at `tile`, made from the server's savegame of it, with its lists replaced (see `edit_lists`)."""
@@ -318,6 +320,25 @@ class SyncTest(harness.ServerTestCase):
 		self.assertEqual(self.server.push("sync-alpha-9", [self.city(alpha, 3, connections=[(POWER, CITY_CELLS, 210), (ROAD, CITY_CELLS, 220)], pending=[], deals=[sell])], base_hashcodes=[alpha_base]), "ok")
 		self.assertEqual(self.deals_between(alpha, bravo), {SELL_POWER, SELL_WATER})
 		listener.wait_for("save", coords=[8, 8], user_id=alpha_user)
+
+
+	def test_reclaimed_tile_doesnt_keep_previous_citys_deals(self):
+		"""A mayor who takes over a tile pushes their own city, so the deals the server made with the previous city aren't kept in it."""
+
+		alpha, bravo = (8, 12), (12, 12)
+		alpha_tile, bravo_tile = (11, 13), (12, 13)
+		self.claim("sync-alpha-10", alpha)
+
+		buy = deal_record(BUY_POWER, alpha_tile, bravo_tile)
+		bravo_base = harness.md5(self.server.savegame_path(*bravo))
+		self.assertEqual(self.server.push("sync-bravo-10", [self.city(bravo, 1, connections=[(POWER, -1, 230)], pending=[], deals=[buy])], base_hashcodes=[bravo_base]), "ok")
+		self.assertEqual(self.deals_between(alpha, bravo), {SELL_POWER})
+
+		# Another mayor takes over Alpha's tile with their city, which has no deals
+		self.assertEqual(self.server.push("sync-charlie-10", [self.city(alpha, 3, connections=[], pending=[], deals=[], mayor="Charlie")]), "ok")
+
+		self.assertEqual(self.deals_between(alpha, bravo), set())
+		self.assertEqual(self.deals_between(bravo, alpha), set())
 
 
 	def test_backups_in_the_same_second(self):
