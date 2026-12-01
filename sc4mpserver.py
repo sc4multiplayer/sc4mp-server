@@ -70,12 +70,12 @@ SC4MP_DELAY = .1
 SC4MP_FILESTREAM_TIMEOUT = 60	# seconds a launcher sending or receiving files can pause for (eg. while it writes a file), however low `connection_timeout` is
 
 SC4MP_CHAT_MAX_LENGTH = 500
-SC4MP_DATE_SUBFILE_HASHES = 500	# date subfile hashes kept per tile to recognise savegames SC4 only rewrote as a neighbour (one per save, so without a limit `region.json` grows with every autosave)
 SC4MP_CHAT_NAME_MAX_LENGTH = 50	# characters of a mayor name shown in chat
 SC4MP_CHAT_RATE = (5, 5)	# players can send this many chat messages in this many seconds
 SC4MP_STOP_TIMEOUT = 30	# seconds to wait for a running server to stop before ending it by force
 SC4MP_UPDATE_CHECK_INTERVAL = 6 * 3600	# seconds between update checks while the server runs
 SC4MP_UPDATE_IDLE_TIME = 30 * 60	# seconds since the last city was saved before an update is installed
+SC4MP_DATE_SUBFILE_HASHES = 500	# date subfile hashes kept per tile to recognise savegames SC4 only rewrote as a neighbour (one per save, so without a limit `region.json` grows with every autosave)
 
 SC4MP_CONFIG_DEFAULTS = [
 	("NETWORK", [
