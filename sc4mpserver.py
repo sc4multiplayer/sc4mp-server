@@ -2801,6 +2801,11 @@ class RegionsManager(th.Thread):
 					if neighbor.get_SC4ReadRegionalCity()["neighborDeals"] is None:
 						raise ServerException("The synced savegame can't be read.")
 
+				# Make sure the new savegame is on disk before it replaces the old one, so a crash can't leave an empty or partly written savegame
+				with open(temp_filename, "r+b") as file:	# for writing, since Windows can't flush a file opened only for reading
+					file.flush()
+					os.fsync(file.fileno())
+
 				# Keep a backup, like for pushed savegames, then replace it
 				backup_directory = os.path.join(sc4mp_server_path, "Regions", region, "_Backups", neighbor_coords)
 				os.makedirs(backup_directory, exist_ok=True)
