@@ -440,6 +440,30 @@ class SyncTest(harness.ServerTestCase):
 		self.assertEqual(harness.md5(alpha_savegame), alpha_md5)
 
 
+	def test_push_found_after_many_neighbour_syncs(self):
+		"""Every push of Bravo that changes Alpha adds a backup of Alpha. The savegame Alpha's mayor loaded is still found after
+		more than ten of them, so the power line they removed since is removed from Bravo too."""
+
+		alpha, bravo = (16, 16), (20, 16)
+		self.claim("sync-bravo-17", bravo)
+		self.assertEqual(self.server.push("sync-alpha-17", [self.city(alpha, 1, connections=[(POWER, CITY_CELLS, 90)], pending=[], deals=[])]), "ok")
+		alpha_base = harness.md5(self.server.savegame_path(*alpha))
+
+		# Bravo builds and removes a road to Alpha over and over, from the server's savegame each time
+		for date in range(2, 14):
+			connections = [(POWER, -1, 90)]
+			if date % 2 == 0:
+				connections.append((ROAD, -1, 91))
+			alpha_md5 = harness.md5(self.server.savegame_path(*alpha))
+			bravo_base = harness.md5(self.server.savegame_path(*bravo))
+			self.assertEqual(self.server.push("sync-bravo-17", [self.city(bravo, date, connections=connections, pending=[], deals=[])], base_hashcodes=[bravo_base]), "ok")
+			self.assertNotEqual(harness.md5(self.server.savegame_path(*alpha)), alpha_md5)
+
+		# Alpha removes the power line, from the savegame it loaded before all that
+		self.assertEqual(self.server.push("sync-alpha-17", [self.city(alpha, 2, connections=[], pending=[], deals=[])], base_hashcodes=[alpha_base]), "ok")
+		self.assertIn((POWER, -1, 90, 0), self.pending(bravo))
+
+
 	def test_backups_in_the_same_second(self):
 		"""A city's savegame can be backed up several times in a second (eg. a neighbour's push syncs it right before its own push), and every backup is kept."""
 

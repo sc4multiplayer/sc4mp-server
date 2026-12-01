@@ -2197,6 +2197,7 @@ class RegionsManager(th.Thread):
 		self.tasks = []
 		self.outputs = {}
 		self.claims = {}	# accepted save pushes that founded or took over a city, by save ID
+		self.md5s = {}	# the md5 of savegames by their path, with the size and modified time it was worked out for (see `get_md5`)
 		#self.lastmtime = self.get_mtime()
 
 
@@ -2584,7 +2585,23 @@ class RegionsManager(th.Thread):
 	MAX_DEAL_AMOUNT = 1_000_000	# of a deal synced to a neighbour (eg. power). The deals of real savegames are for 1,000, so this is far more than a real city's, but not an amount that breaks the neighbour's budget
 	MAX_DEAL_PRICE = 1_000_000	# of a deal synced to a neighbour. The deals of real savegames cost 151
 	MAX_DEAL_SIZE = 1024	# bytes of a deal synced to a neighbour. Real ones are 76 bytes, with no properties, so a bigger one carries other data in its properties
-	KEPT_RECENT_BACKUPS = 10	# a city's newest savegame backups, which a mayor's next push may have started from (see `sync_neighbors`)
+	KEPT_RECENT_BACKUPS = 10	# a city's newest savegame backups, which pruning never deletes, since a mayor's next push may have started from one (see `sync_neighbors`)
+
+
+	def get_md5(self, path):
+		"""Returns the md5 of a savegame.
+
+		It's remembered with the file's size and modified time, and worked out again only if one of them changed.
+		Only for backups: they never change once written, and reading whole savegames on every push would make the other pushes wait.
+		Not for the cities' savegames, which can be replaced by one of the same size within the modified time's precision."""
+
+		stat = os.stat(path)
+		remembered = self.md5s.get(path)
+		if remembered is not None and remembered[0] == stat.st_size and remembered[1] == stat.st_mtime_ns:
+			return remembered[2]
+		hashcode = md5(path)
+		self.md5s[path] = (stat.st_size, stat.st_mtime_ns, hashcode)
+		return hashcode
 
 
 	def prune_savegame_backups(self, backup_directory):
@@ -2600,6 +2617,7 @@ class RegionsManager(th.Thread):
 			delete_filename = random.choice(deletable)
 			deletable.remove(delete_filename)
 			os.remove(os.path.join(backup_directory, delete_filename))
+			self.md5s.pop(os.path.join(backup_directory, delete_filename), None)
 
 
 	def get_backup_filename(self, backup_directory):
@@ -2713,17 +2731,20 @@ class RegionsManager(th.Thread):
 				if previous_region_view["neighborDeals"] is None or (previous_region_view["tileXLocation"], previous_region_view["tileYLocation"]) != tile:
 					print(f"[WARNING] Unable to read the region view of the server's savegame of {coords}, so its neighbours aren't synced.")
 					return None, [], entry.get("synced_deals", [])
-				started_from_server = base_hashcode == md5(previous_filename)
+				started_from_server = base_hashcode == md5(previous_filename)	# not remembered, since this file is replaced in place, maybe within the same second
 
-		# Otherwise the older savegame of the server's that the push started from, if it's in the backups. Only the newest few are checked, since a mayor plays from a recent one, and every check reads a whole savegame while other pushes wait
+		# Otherwise the older savegame of the server's that the push started from, if it's in the backups.
+		# All of the city's backups are checked, newest first, since every neighbour's push that changes this city adds one.
+		# In a busy region, the savegame a mayor loaded can be many backups old by the time they save.
+		# Their md5s are remembered (see `get_md5`), so each backup is only read once.
 		base_region_view = None
 		if not started_from_server and base_hashcode is not None:
 			backup_directory = os.path.join(sc4mp_server_path, "Regions", region, "_Backups", coords)
 			if os.path.isdir(backup_directory):
 				backup_filenames = sorted(filename for filename in os.listdir(backup_directory) if filename != "reset.sc4")	# named by the time they were made
-				for backup_filename in reversed(backup_filenames[-self.KEPT_RECENT_BACKUPS:]):
+				for backup_filename in reversed(backup_filenames):
 					backup_path = os.path.join(backup_directory, backup_filename)
-					if os.path.isfile(backup_path) and md5(backup_path) == base_hashcode:
+					if os.path.isfile(backup_path) and self.get_md5(backup_path) == base_hashcode:
 						with SC4Savegame(backup_path, error_callback=show_error) as base:
 							base_region_view = base.get_SC4ReadRegionalCity()
 						if base_region_view["neighborDeals"] is None or (base_region_view["tileXLocation"], base_region_view["tileYLocation"]) != tile:
