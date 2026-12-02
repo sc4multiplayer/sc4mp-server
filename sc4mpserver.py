@@ -69,7 +69,6 @@ SC4MP_BUFFER_SIZE = 4096
 
 SC4MP_DELAY = .1
 SC4MP_FILESTREAM_TIMEOUT = 60	# seconds a launcher sending or receiving files can pause for (eg. while it writes a file), however low `connection_timeout` is
-SC4MP_USER_ID_LENGTHS = (8, 128)	# shortest and longest user IDs accepted (launchers make them 32 characters long)
 
 SC4MP_CHAT_MAX_LENGTH = 500
 SC4MP_CHAT_NAME_MAX_LENGTH = 50	# characters of a mayor name shown in chat
@@ -2766,10 +2765,11 @@ class RequestHandler(BaseRequestHandler):
 					return
 				self.error("Incorrect password.")
 
-		# Without a user ID the request can't be recorded as a user.
-		# Released launchers send none when listing a private server, so reading the files is still allowed.
+		# Without a user ID the request can't be recorded as a user
+		#  -> a missing ID would otherwise become the user "None", shared by everyone who sends none
+		#  -> released launchers send none when listing a private server, so reading the files is still allowed
 		user_id = self.headers.get('user_id')
-		if not isinstance(user_id, str) or not SC4MP_USER_ID_LENGTHS[0] <= len(user_id) <= SC4MP_USER_ID_LENGTHS[1]:
+		if not isinstance(user_id, str) or not user_id:
 			if self.command not in [COMMAND_PLUGINS_DATA, COMMAND_PLUGINS_TABLE, COMMAND_REGIONS_DATA, COMMAND_REGIONS_TABLE]:
 				self.error("Invalid user ID.")
 			self.check_banned(self.c)

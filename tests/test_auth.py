@@ -33,6 +33,17 @@ class TokenTest(harness.ServerTestCase):
 		self.assertEqual(harness.wait_for(saved_token), token)
 
 
+	def test_token_without_user_id_is_refused(self):
+		"""Guards against every launcher that sends no user ID logging in as one shared user, "None"."""
+
+		with self.server.connect() as s:
+			with self.assertRaises(RefusedException) as refusal:
+				s.token(None)
+		self.assertEqual(str(refusal.exception), "Invalid user ID.")
+
+		self.assertNotIn(harness.hash_user_id("None"), self.server.json("_Database", "users.json"))
+
+
 class PasswordTest(harness.ServerTestCase):
 
 	PASSWORD = "llama"
