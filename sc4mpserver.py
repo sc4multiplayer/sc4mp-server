@@ -759,16 +759,15 @@ def send_filestream(c, rootpath):
 		return
 
 	# Receive the filetable from the client and verify it. Repeated entries are sent once
-	ft = list(dict.fromkeys(tuple(item) for item in json.loads(c.recv_exact(data_size).decode())))
+	requested = list(dict.fromkeys(tuple(item) for item in json.loads(c.recv_exact(data_size).decode())))
 	entries = set(file_table)
-	for item in ft:
+	for item in requested:
 		if not item in entries:
 			c.close()
 			return
-	filetable = ft
 
 	# Loop through the filetable and send the respective data
-	for _, size, relpath in filetable:
+	for _, size, relpath in requested:
 		with open(os.path.join(rootpath, relpath), "rb") as file:
 			size_read = 0
 			while True:
