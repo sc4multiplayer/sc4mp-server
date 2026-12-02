@@ -2818,7 +2818,9 @@ class RequestHandler(BaseRequestHandler):
 					return
 				self.error("Incorrect password.")
 
-		# Requests without a user ID can't be told apart, so they aren't recorded as a user. Launchers send none for the server list's stats of private servers, so those can still get the plugins and regions
+		# Requests without a user ID can't be told apart, so they aren't recorded as a user.
+		# Launchers send none for the server list's stats of private servers,
+		# so those can still get the plugins and regions.
 		user_id = self.headers.get('user_id')
 		if not isinstance(user_id, str) or not SC4MP_USER_ID_LENGTHS[0] <= len(user_id) <= SC4MP_USER_ID_LENGTHS[1]:
 			if self.command in [COMMAND_PLUGINS_DATA, COMMAND_PLUGINS_TABLE, COMMAND_REGIONS_DATA, COMMAND_REGIONS_TABLE]:
@@ -2829,7 +2831,7 @@ class RequestHandler(BaseRequestHandler):
 					if (sc4mp_users_database_manager.get(ip_user_id) or {}).get("ban"):
 						self.error("You are banned from this server.")
 				return
-			self.error("Invalid user ID. In the launcher, turn off \"Hide authentication warnings\" (Launcher > Settings > General...) and connect again.")	# released launchers send none with that setting on when their saved token doesn't work any more (eg. after a rollback)
+			self.error("Invalid user ID.")
 
 		self.user_id = \
 			self.authenticate_user(self.c, self.get_header('user_id', str))
