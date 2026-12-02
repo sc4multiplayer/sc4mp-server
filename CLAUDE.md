@@ -30,3 +30,15 @@ These come from the project's owner (kegsmr). Follow them in every change, comme
 - **Bug fixes go to main.** A long-running feature branch gets main merged into it; don't open separate bug-fix PRs against a feature branch.
 - **Show that it works:** say how the change was tested, with test output, and screenshots for anything visible.
 - **Never put passwords, tokens or other secrets** in code, logs, comments or PRs.
+
+## What kegsmr's reviews keep asking for
+
+These come up again and again in review comments on past PRs. Check your change against them before you open a PR.
+
+- **Keep it simple.** Pick the simplest fix that works. Leave out extra options, helpers and cleanups nobody asked for.
+- **Keep bug fixes minimal.** Fix the bug and nothing around it. Don't rewrite or move code that isn't part of the bug.
+- **Check how the old code handled it first.** Read the existing code and its git history (git log, git blame) before changing it. Keep the old behaviour unless the task says to change it.
+- **Share code, don't copy it.** If the same logic is needed in two places, call one shared function. Look for an existing one before writing a new one.
+- **Follow the conventions already there.** Match the naming, file layout, error handling and logging of the code around your change.
+- **Keep logs and comments short.** One short line is better than a paragraph. Don't log what the code already makes obvious.
+- **Test visible changes on Windows and show screenshots.** For anything a player or server owner can see (windows, buttons, messages), test it on Windows and put screenshots in the PR. If you can't run it on Windows, say so in the PR.
