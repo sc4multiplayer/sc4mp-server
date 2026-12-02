@@ -1617,7 +1617,8 @@ class Server(th.Thread):
 					savegame_paths.append(path)
 
 			# Open savegames as DBPF objects
-			#  -> Skipping savegames that can't be read, so they don't stop the server from starting
+			#  -> Stopping the server if one can't be read, so its city isn't dropped from the database
+			#     and its tiles aren't handed out to someone else
 			savegames: list[SC4Savegame] = []
 			for savegame_path in savegame_paths:
 				savegame = None
@@ -1627,9 +1628,10 @@ class Server(th.Thread):
 					set_savegame_data({}, savegame)
 					savegames.append(savegame)
 				except Exception as e:
-					print(f"[WARNING] Skipping invalid savegame at \"{savegame_path}\": {e!r}")
+					print(f"[ERROR] Invalid savegame at \"{savegame_path}\": {e!r}")
 					if savegame is not None:
 						savegame.close()
+					raise
 
 			# Get the region subfile of each DBPF object and update the database
 			for savegame in savegames:
