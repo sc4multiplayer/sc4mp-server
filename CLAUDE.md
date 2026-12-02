@@ -5,6 +5,7 @@ This is the SC4MP server of the SimCity 4 Multiplayer Project: it hosts regions,
 ## This repository
 
 - Almost all of the code is in `sc4mpserver.py`.
+- CONTRIBUTING.md asks for PEP 8, but the code is indented with tabs and has its own conventions (below): follow the code.
 - **While the server is running, region.json and the savegames in `Regions/` are only written on the `RegionsManager` thread.** Request handler threads hand work to it and wait for the result. Writing them anywhere else caused a race that lost data, and it must never happen again.
 - Write files safely: to a temporary file, flushed to disk, then put in place with one replace. A failed or broken push must leave the region database, the city and its neighbours exactly as they were.
 - Pushes come from players, so check what's read from a savegame before it's copied into other cities.
@@ -22,7 +23,8 @@ change, comment and pull request. The section above says what's special about th
 1. **Start from an issue.** If there isn't one, open it first, saying what's wrong or what's wanted, and assign it to kegsmr.
 2. **Read before changing anything.** Read the code involved and the code that calls it, this file, README.md, CONTRIBUTING.md and other
    documentation, the issue or PR and its discussion, related issues and PRs, the git history of the lines you'll change (git log, git
-   blame) and the tests. Check how the code handled the case before, especially in older code: often it already worked. A change that
+   blame) and the tests. Check how the code handled the case before, especially in the older (v0.8) code: often it already worked, with a
+   better message, so don't add code for cases that are already handled. A change that
    spans repositories (eg. the launcher, the server and the DLL) needs the others read too (clone them from `sc4multiplayer/<repo>`).
 3. **Pick the branch.** Branch from `main`, and name the branch `<issue number>-<short-slug>` (eg. `451-refresh-in-game`). If a branch for
    the issue already exists, use it instead of starting another. Long-running branches (eg. `feature` in the launcher and server) get
@@ -34,8 +36,17 @@ change, comment and pull request. The section above says what's special about th
    kegsmr. One pull request per change.
 7. **Answer reviews** on the same branch: make the changes asked for, and reply to each comment saying what changed, or answering it.
 
+The @claude bot on GitHub works on its own `claude/...` branches and can't open pull requests: it posts a link instead, and kegsmr opens
+the PR from it. That's fine; follow the other steps.
+
 If something isn't clear at any step, don't guess. Ask in a comment on the issue or PR and stop there, without making the change. That
 also goes for agents running unattended (eg. scheduled tasks and the GitHub bot), who can't ask anyone directly.
+
+### Posting on GitHub
+
+Agents often post from kegsmr's account, so end everything you post (pull requests, issues, comments and replies) with the line
+"🤖 Generated with [Claude Code](https://claude.com/claude-code)" and, if you have one, your claude.ai/code session link. That's how
+people and the GitHub bot tell Claude's posts from kegsmr's own.
 
 ### Things only kegsmr does
 
@@ -50,9 +61,10 @@ also goes for agents running unattended (eg. scheduled tasks and the GitHub bot)
 - **Only what the task needs.** A bug fix doesn't change how the UI looks, rename things or tidy up code nearby. Keep the diff tight: no
   unrelated changes (eg. don't add your own files to `.gitignore`).
 - **Follow the structure that's there.** Put new code in the file it belongs with, next to the code it's about; don't split it into a
-  new file or module unless asked. If the same logic is needed in two places, share one function instead of copying it.
-- **Fix things in the right place.** Before sending something new between the launcher and the server, check whether it's already sent.
-  Values that might need tuning go in the settings rather than being hard-coded.
+  new file or module unless asked. If the same logic is needed in two places, share one function instead of copying it, and don't
+  leave two functions with the same name.
+- **Fix things in the right place.** Before sending something new between the launcher, the server and the DLL, check whether it's
+  already sent. In the launcher and server, values that might need tuning go in the settings rather than being hard-coded.
 - **Be careful with code that has worked for years** (eg. savegame syncing). A bug there is unlikely, so prove it before changing it, and
   say what else the change could affect.
 - **Think about other players' setups**, eg. servers on a dynamic IP address, Windows 7, and players who don't want a new feature (give
@@ -62,11 +74,11 @@ also goes for agents running unattended (eg. scheduled tasks and the GitHub bot)
 ### Code style
 
 For every language:
-- Match the file you're in. Where a file does something differently from these rules (eg. spaces instead of tabs), follow the file for
-  the lines you touch, and don't reformat the rest.
-- Indent with tabs.
-- No inline ifs or ternaries (`a if b else c`, `x ? y : z`): write a plain if/else. Leave existing ones alone unless you're changing
-  that line anyway.
+- Indent with tabs. Where a file is formatted differently (eg. indented with spaces), match the file's formatting, and don't
+  reformat the rest of it.
+- Follow the conventions of the code around you. If a convention really should change, change it everywhere so it stays consistent.
+- No inline ifs or ternaries, even chained ones (`a if b else c`, `x ? y : z`): write a plain if/else in every line you add or change,
+  even where the file already has some. Leave the existing ones alone unless you're changing that line anyway.
 - One name for one thing (not `file_table` and `filetable` in the same function), and names that say what something does.
 - No stray blank lines or leftover debug output.
 
@@ -75,7 +87,7 @@ Python (the launcher, server, API and invites):
   approval; an optional one must keep things working when it isn't installed (see CONTRIBUTING.md in sc4mp-client).
 - Two blank lines between functions. Long imports continue with a backslash and a tab, not parentheses. An empty body is `...` or
   `pass`. Set attributes in `__init__` rather than checking for them later with `getattr`/`hasattr`.
-- Store durations as plain numbers, like the settings do.
+- Store durations as plain numbers (eg. a number of days), not `timedelta` constants, like the settings do.
 - Use `if ...: continue` to skip items in a loop rather than nesting the rest of the loop.
 
 ### Comments, logs and messages
