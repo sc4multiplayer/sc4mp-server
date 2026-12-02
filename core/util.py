@@ -226,6 +226,33 @@ def update_server_list(maximum=100):
 			file.writelines(lines)
 
 
+def update_dll():
+	"""
+	Downloads the SC4MP DLL (`sc4mp.dll` and `sc4mp-dll-ui.dat`) from the latest
+	sc4mp-dll release into the `resources` folder, and returns the release's tag.
+	To be used in release workflows only!
+	"""
+
+	URL = "https://api.github.com/repos/sc4multiplayer/sc4mp-dll/releases/latest"
+	FILENAMES = ["sc4mp.dll", "sc4mp-dll-ui.dat"]
+
+	response = requests.get(URL)
+	response.raise_for_status()
+
+	release = response.json()
+	assets = {asset["name"]: asset["browser_download_url"] for asset in release["assets"]}
+
+	for filename in FILENAMES:
+
+		response = requests.get(assets[filename])
+		response.raise_for_status()
+
+		with (Path("resources") / filename).open("wb") as file:
+			file.write(response.content)
+
+	return release["tag_name"]
+
+
 def format_title(title: str, version=None) -> str:
 
 	t = title.split(" ")
@@ -492,6 +519,13 @@ def publish_release(repo, token, version, target="main", name="", body="",
 
 	if release:
 		if release["draft"]:
+			# The new draft keeps the title and the notes written in the old one
+			#  -> the release workflow drafts the release again after each push, and would erase them every time
+			#  -> but not when it was drafted as the other kind of release (eg. a preview from feature, now
+			#     drafted as a patch from main), whose title and notes wouldn't fit
+			if release["prerelease"] == prerelease:
+				name = release["name"]
+				body = release["body"] or ""
 			# Delete draft release
 			print(f"Deleting existing draft release {tag}...")
 			delete_url = f"https://api.github.com/repos/{repo}/releases/{release['id']}"
