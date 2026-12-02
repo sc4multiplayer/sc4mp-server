@@ -1616,7 +1616,8 @@ class Server(th.Thread):
 				if (os.path.isfile(path) and path[-4:] == ".sc4"):
 					savegame_paths.append(path)
 
-			# Open savegames as DBPF objects (skipping savegames that can't be read, so they don't stop the server from starting)
+			# Open savegames as DBPF objects
+			#  -> Skipping savegames that can't be read, so they don't stop the server from starting
 			savegames: list[SC4Savegame] = []
 			for savegame_path in savegame_paths:
 				savegame = None
