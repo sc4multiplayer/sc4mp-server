@@ -1076,7 +1076,7 @@ class Server(th.Thread):
 				sc4mp_system_tray_icon_manager.status("Running", f"Listening on port {SC4MP_PORT}. You may now use the SC4MP Launcher to join.")
 
 			report("- listening for connections...")
-			s.listen(128)	# enough for bursts of connections, eg. many launchers refreshing the server list at once
+			s.listen(128)
 
 			# Stop waiting for a connection every second, since on Windows Ctrl+C can't interrupt the wait
 			s.settimeout(1)
