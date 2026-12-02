@@ -2701,7 +2701,6 @@ class RequestHandler(BaseRequestHandler):
 
 			try:
 
-				# In the request thread rather than the accept loop, since it waits for the clients database
 				sc4mp_server.log_client(self.c)
 
 				self.recv_request()
