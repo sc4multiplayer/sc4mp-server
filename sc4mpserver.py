@@ -71,6 +71,7 @@ SC4MP_FILESTREAM_TIMEOUT = 60	# seconds a launcher sending or receiving files ca
 
 SC4MP_CHAT_MAX_LENGTH = 500
 SC4MP_CHAT_NAME_MAX_LENGTH = 50	# characters of a mayor name shown in chat
+SC4MP_ABANDONED_MAYOR_NAME = "(abandoned)"	# the mayor name of abandoned cities in the savegames sent to players (see `mark_abandoned_cities`)
 SC4MP_CHAT_RATE = (5, 5)	# players can send this many chat messages in this many seconds
 SC4MP_STOP_TIMEOUT = 30	# seconds to wait for a running server to stop before ending it by force
 SC4MP_UPDATE_CHECK_INTERVAL = 6 * 3600	# seconds between update checks while the server runs
@@ -105,6 +106,7 @@ SC4MP_CONFIG_DEFAULTS = [
 		("max_region_claims", 1),
 		#("max_total_claims", None), 		#TODO max claims accross entire server
 		("godmode_filter", True),
+		("mark_abandoned_cities", False),	# send the savegames of abandoned cities with "(abandoned)" as their mayor name
 		("user_plugins", False),
 	]),
 	("PERFORMANCE", [
@@ -556,7 +558,7 @@ def set_savegame_data(entry, savegame: SC4Savegame):
 		owner = entry.get("owner", None)
 		if owner is not None:
 			mayor_name = entry.get("mayor_name", None)
-			if mayor_name is not None:
+			if mayor_name is not None and mayor_name != SC4MP_ABANDONED_MAYOR_NAME:	# not the name of abandoned cities in the savegames sent to players
 				last_mayor_name = entry.get("last_mayor_name", None)
 				if mayor_name != last_mayor_name:
 					mayor_names = sc4mp_users_database_manager[owner]["mayors"]
@@ -614,6 +616,153 @@ def package(package_type):
 		os.remove(destination)
 
 	shutil.make_archive(destination, "zip", target)
+
+
+def is_abandoned(entry):
+	"""Returns whether a tile in `region.json` has an abandoned city: an established city that nobody claimed, or whose claim expired (after `claim_duration` days)."""
+
+	if not entry or not entry.get("filename") or not entry.get("gamemode"):
+		return False
+	if entry.get("owner") is None:
+		return True
+	expiry = get_claim_expiry(entry)
+	return expiry is not None and expiry <= datetime.now()
+
+
+def get_claim_expiry(entry):
+	"""Returns when a tile's claim expires, or `None` if it doesn't (eg. claims don't expire on the server, or nobody claimed it)."""
+
+	claim_duration = sc4mp_config["RULES"]["claim_duration"]
+	if claim_duration is None or entry.get("owner") is None or not entry.get("modified"):
+		return None
+	return datetime.strptime(entry["modified"], "%Y-%m-%d %H:%M:%S") + timedelta(days=claim_duration)
+
+
+def get_abandoned_savegames(target):
+	"""Returns the paths of the savegames of abandoned cities (see `is_abandoned`) in the regions folder `target`, and when the next claim expires (`None` if none will)."""
+
+	abandoned = set()
+	next_claim_expiry = None
+	for region in os.listdir(target):
+		data_filename = os.path.join(target, region, "_Database", "region.json")
+		if not os.path.isfile(data_filename):
+			continue
+		for entry in load_json(data_filename).values():
+			if not entry or not entry.get("filename"):
+				continue
+			if is_abandoned(entry):
+				abandoned.add(os.path.join(target, region, entry["filename"]))
+				continue
+			expiry = get_claim_expiry(entry)
+			if expiry is not None and (next_claim_expiry is None or expiry < next_claim_expiry):
+				next_claim_expiry = expiry
+	return abandoned, next_claim_expiry
+
+
+def export_abandoned_savegame(source, destination, previous_file):
+	"""Writes the copy of an abandoned city's savegame in a regions export (see `write_abandoned_savegame`). The previous export's copy is linked instead if it's the
+	rewritten copy of the same savegame: the same modified time, but not the same size. If the savegame can't be rewritten, it's copied as it is."""
+
+	if previous_file is not None:
+		try:
+			source_stat = os.stat(source)
+			previous_stat = os.stat(previous_file)
+			if source_stat.st_mtime_ns == previous_stat.st_mtime_ns and source_stat.st_size != previous_stat.st_size:
+				os.link(previous_file, destination)
+				return destination
+		except OSError:
+			pass	# eg. a new file, or links aren't supported, so it's written
+
+	try:
+		write_abandoned_savegame(source, destination)
+	except Exception as e:
+		print(f"[WARNING] Unable to mark \"{source}\" as abandoned, sending it as it is. ({e!r})")
+		return shutil.copy2(source, destination)
+	shutil.copystat(source, destination)	# its modified time, so the next export can link it
+	return destination
+
+
+def write_abandoned_savegame(source, destination):
+	"""Writes a copy of a savegame with `SC4MP_ABANDONED_MAYOR_NAME` as the mayor name in its region view subfile, which is where SC4 reads it for the region view.
+	The other subfiles stay where they are: the new region view subfile, and a new index and compression directory, are added at the end, and the header points to them."""
+
+	REGION_VIEW_TYPE = 0xCA027EDB
+	DIRECTORY_TYPE = 0xE86B1EEF
+
+	data = bytearray(Path(source).read_bytes())
+	if data[:4] != b"DBPF":
+		raise ServerException("Not a DBPF file.")
+
+	# The index: type, group, instance (and a second instance in index version 7.1), offset and size of each subfile
+	index_count, index_offset, index_size = struct.unpack_from("<3L", data, 36)
+	entry_size = index_size // index_count
+	index = bytearray(data[index_offset:index_offset + index_size])
+	region_view_entry = None
+	directory_entry = None
+	for position in range(0, index_size, entry_size):
+		type_id = struct.unpack_from("<L", index, position)[0]
+		if type_id == REGION_VIEW_TYPE:
+			region_view_entry = position
+		elif type_id == DIRECTORY_TYPE:
+			directory_entry = position
+	if region_view_entry is None:
+		raise ServerException("No region view subfile.")
+	offset, size = struct.unpack_from("<2L", index, region_view_entry + entry_size - 8)
+	with SC4Savegame(source, error_callback=show_error) as savegame:
+		region_view = bytearray(savegame.decompress_subfile("ca027edb").read())
+	if data[offset + 4:offset + 6] == b"\x10\xfb" and int.from_bytes(data[offset + 6:offset + 9], "big") != len(region_view):
+		raise ServerException("Invalid compressed region view subfile.")
+
+	# The mayor name is the last of three names after the city's values (see `SC4Savegame.get_SC4ReadRegionalCity`)
+	version = struct.unpack_from("<2H", region_view, 0)
+	position = 4 + 28	# the version, then the location, size and population
+	if version > (1, 9):
+		position += 4
+	if version > (1, 10):
+		position += 1	# mayor rating
+	position += 1 + 1 + 4 + 20 + 1	# star count, tutorial flag, city GUID, 20 unknown bytes and the mode flag
+	for _ in range(2):	# the city name and the former city name
+		position += 4 + struct.unpack_from("<L", region_view, position)[0]
+	length = struct.unpack_from("<L", region_view, position)[0]
+	if position + 4 + length > len(region_view):
+		raise ServerException("Invalid region view subfile.")
+	name = SC4MP_ABANDONED_MAYOR_NAME.encode()
+	region_view[position:position + 4 + length] = struct.pack("<L", len(name)) + name
+
+	# The new region view subfile, compressed like SC4's but without repeating anything (runs of plain bytes, each after a control byte with its length)
+	stream = bytearray()
+	position = 0
+	while len(region_view) - position >= 4:
+		run = min(112, (len(region_view) - position) // 4 * 4)
+		stream.append(223 + run // 4)
+		stream += region_view[position:position + run]
+		position += run
+	stream.append(252 + len(region_view) - position)	# the last 0 to 3 bytes, which also end the data
+	stream += region_view[position:]
+	subfile = struct.pack("<L", 9 + len(stream)) + b"\x10\xfb" + len(region_view).to_bytes(3, "big") + stream
+	struct.pack_into("<2L", index, region_view_entry + entry_size - 8, len(data), len(subfile))
+	data += subfile
+
+	# The compression directory lists the uncompressed size of each compressed subfile. Without one (eg. the tests' savegames), the game can't read the file anyway
+	if directory_entry is not None:
+		directory_offset, directory_size = struct.unpack_from("<2L", index, directory_entry + entry_size - 8)
+		directory = bytearray(data[directory_offset:directory_offset + directory_size])
+		record_size = entry_size - 4	# the key and the uncompressed size
+		key = index[region_view_entry:region_view_entry + record_size - 4]
+		listed = False
+		for position in range(0, directory_size, record_size):
+			if directory[position:position + record_size - 4] == key:
+				struct.pack_into("<L", directory, position + record_size - 4, len(region_view))
+				listed = True
+		if not listed:
+			raise ServerException("The region view subfile isn't compressed.")
+		struct.pack_into("<2L", index, directory_entry + entry_size - 8, len(data), len(directory))
+		data += directory
+
+	struct.pack_into("<L", data, 40, len(data))	# the index's new offset
+	data += index
+
+	Path(destination).write_bytes(data)
 
 
 def export(export_type):
@@ -688,7 +837,20 @@ def export(export_type):
 	if export_type == "regions":
 		previous = sc4mp_regions_exports.current
 
+	# The savegames of abandoned cities are sent with "(abandoned)" as their mayor name, if the host turned it on. The stored savegames and `region.json` don't change
+	abandoned = set()
+	if export_type == "regions" and sc4mp_config["RULES"]["mark_abandoned_cities"]:
+		try:
+			abandoned, sc4mp_regions_exports.next_claim_expiry = get_abandoned_savegames(target)
+		except Exception as e:
+			show_error(f"Unable to find the abandoned cities, so they aren't marked.\n\n{e}")
+
 	def copy_file(source, destination_file):
+		if source in abandoned:
+			previous_file = None
+			if previous is not None:
+				previous_file = os.path.join(previous, os.path.relpath(source, target))
+			return export_abandoned_savegame(source, destination_file, previous_file)
 		if previous is not None:
 			try:
 				previous_file = os.path.join(previous, os.path.relpath(source, target))
@@ -2535,6 +2697,12 @@ class RegionsManager(th.Thread):
 
 							# Delete old exports once the requests reading from them are done
 							sc4mp_regions_exports.delete_old()
+
+							# Export again when a claim expires, so its city is marked as abandoned
+							next_claim_expiry = sc4mp_regions_exports.next_claim_expiry
+							if next_claim_expiry is not None and datetime.now() >= next_claim_expiry:
+								sc4mp_regions_exports.next_claim_expiry = None
+								self.regions_modified = True
 							
 							time.sleep(SC4MP_DELAY)
 
@@ -3237,6 +3405,7 @@ class RegionsExports():
 		self.current = None
 		self.users = {}		# export path -> number of requests reading from it
 		self.retry_time = 0
+		self.next_claim_expiry = None	# when the next claim expires, so its city is marked as abandoned (see `mark_abandoned_cities`)
 
 		# Old exports left over from the last run get deleted after the first export
 		os.makedirs(self.outbound, exist_ok=True)
