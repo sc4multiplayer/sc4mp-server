@@ -46,24 +46,16 @@ from core.util import *
 
 # Globals
 
-SC4MP_VERSION = "0.9.1"
+SC4MP_VERSION = "0.9.4"
 
 SC4MP_SERVERS = get_server_list()
 
 SC4MP_GITHUB_REPO = "sc4multiplayer/sc4mp-server"
 
 SC4MP_URL = "www.sc4mp.org"
-SC4MP_CONTRIBUTORS_URL = f"https://github.com/{SC4MP_GITHUB_REPO}/contributors/"
-SC4MP_ISSUES_URL = f"https://github.com/{SC4MP_GITHUB_REPO}/issues/"
-SC4MP_RELEASES_URL = f"https://github.com/{SC4MP_GITHUB_REPO}/releases/"
-
-SC4MP_AUTHOR_NAME = "SimCity 4 Multiplayer Project"
-SC4MP_WEBSITE_NAME = "www.sc4mp.org"
-SC4MP_LICENSE_NAME = "MIT-0"
 
 SC4MP_CONFIG_PATH = None
 SC4MP_LOG_PATH = "sc4mpserver.log" #-" + datetime.now().strftime("%Y%m%d%H%M%S") + ".log"
-SC4MP_README_PATH = "readme.html"
 SC4MP_RESOURCES_PATH = "resources"
 
 SC4MP_TITLE = format_title("SC4MP Server", version=SC4MP_VERSION)
@@ -83,6 +75,7 @@ SC4MP_CHAT_RATE = (5, 5)	# players can send this many chat messages in this many
 SC4MP_STOP_TIMEOUT = 30	# seconds to wait for a running server to stop before ending it by force
 SC4MP_UPDATE_CHECK_INTERVAL = 6 * 3600	# seconds between update checks while the server runs
 SC4MP_UPDATE_IDLE_TIME = 30 * 60	# seconds since the last city was saved before an update is installed
+SC4MP_DATE_SUBFILE_HASHES = 500	# date subfile hashes kept per tile to recognise savegames SC4 only rewrote as a neighbour (one per save, so without a limit `region.json` grows with every autosave)
 
 SC4MP_CONFIG_DEFAULTS = [
 	("NETWORK", [
@@ -155,8 +148,10 @@ SC4MP_INVITES_DOMAIN = "invite.sc4mp.org"
 sc4mp_server_path = "_SC4MP"
 
 sc4mp_server_running = False
+sc4mp_server_stopped = False	# set once the server has shut down, so threads still waiting for it to start stop waiting
 
 sc4mp_request_threads = 0
+sc4mp_request_threads_lock = th.Lock()	# the count is changed by the accept loop and by each request thread
 
 sc4mp_system_tray_icon_manager = None
 sc4mp_last_save = None
@@ -538,6 +533,7 @@ def set_savegame_data(entry, savegame: SC4Savegame):
 	date_subfile_hashes = entry["date_subfile_hashes"]
 	if date_subfile_hash not in date_subfile_hashes:
 		date_subfile_hashes.append(date_subfile_hash)
+	del date_subfile_hashes[:-SC4MP_DATE_SUBFILE_HASHES]	# only the recent ones, since a hash is added for every save
 
 	# Overwrite
 	entry["hashcode"] = md5(savegame.filename)
@@ -821,7 +817,6 @@ def receive_file(c, filename, filesize):
 				raise ServerException("Connection closed by client.")
 			f.write(bytes_read)
 			filesize_read += len(bytes_read)
-			#print('Downloading "' + filename + '" (' + str(filesize_read) + " / " + str(filesize) + " bytes)...", int(filesize_read), int(filesize)) #os.path.basename(os.path.normpath(filename))
 
 
 def sleep_while_running(seconds):
@@ -834,25 +829,6 @@ def sleep_while_running(seconds):
 
 def report(message, obj=None, msg_type="INFO", ): #TODO do this in the logger to make sure output prints correctly
 	
-	'''color = '\033[94m '
-	output = datetime.now().strftime("[%H:%M:%S] [SC4MP")
-	obj = None
-	for item in inspect.stack():
-		if (obj != None):
-			break
-		try:
-			obj = item[0].f_locals["self"]
-		except Exception:
-			pass
-	if (obj != None):
-		output += "/" + obj.__class__.__name__
-		color = '\033[0m '
-	output+= "] [" + msg_type + "] " + message
-	if (msg_type=="WARNING"):
-		color = '\033[93m '
-	elif (msg_type == "ERROR" or msg_type == "FATAL"):
-		color = '\033[91m '
-	print(color + output)'''
 	print("[" + msg_type + "] " + message)
 
 
@@ -917,12 +893,6 @@ def show_error(e, no_ui=False):
 
 	print("[ERROR] " + message + "\n\n" + traceback.format_exc())
 
-	'''if (not no_ui):
-		if (sc4mp_ui != None):
-			if (sc4mp_ui == True):
-				tk.Tk().withdraw()
-			messagebox.showerror(SC4MP_TITLE, message)'''
-
 
 def fatal_error(e):
 	
@@ -934,11 +904,6 @@ def fatal_error(e):
 		message = str(e)
 
 	print("[FATAL] " + message + "\n\n" + traceback.format_exc())
-
-	'''if (sc4mp_ui != None):
-		if (sc4mp_ui == True):
-			tk.Tk().withdraw()
-		messagebox.showerror(SC4MP_TITLE, message)'''
 
 	global sc4mp_server_running
 	sc4mp_server_running = False
@@ -1088,7 +1053,7 @@ class Server(th.Thread):
 		
 		try:
 
-			global sc4mp_server_running, sc4mp_request_threads
+			global sc4mp_server_running, sc4mp_server_stopped, sc4mp_request_threads
 
 			report("Starting server...")
 
@@ -1113,7 +1078,7 @@ class Server(th.Thread):
 				sc4mp_system_tray_icon_manager.status("Running", f"Listening on port {SC4MP_PORT}. You may now use the SC4MP Launcher to join.")
 
 			report("- listening for connections...")
-			s.listen(5)
+			s.listen(128)
 
 			# Stop waiting for a connection every second, since on Windows Ctrl+C can't interrupt the wait
 			s.settimeout(1)
@@ -1125,9 +1090,17 @@ class Server(th.Thread):
 			client_requests = {}
 			client_requests_cleared = datetime.now()
 
+			# Connections blocked from each address since `client_requests` was cleared. Only the first is logged, and the rest are summarised, so an address over its limit can't flood the log
+			client_blocked = {}
+
 			while sc4mp_server_running:
 
 				if datetime.now() >= client_requests_cleared + timedelta(seconds=60):
+
+					for host, blocked in client_blocked.items():
+						if blocked > 1:
+							print(f"[WARNING] {blocked - 1} more connections blocked from {host} in the last minute.")
+					client_blocked = {}
 
 					client_requests = {}
 					client_requests_cleared = datetime.now()
@@ -1144,7 +1117,9 @@ class Server(th.Thread):
 						c.settimeout(sc4mp_config["PERFORMANCE"]["connection_timeout"])
 
 						if (sc4mp_config["PERFORMANCE"]["request_limit"] is not None and host in client_requests and client_requests[host] >= sc4mp_config["PERFORMANCE"]["request_limit"]):
-							print("[WARNING] Connection blocked from " + str(host) + ":" + str(port) + ".")
+							if host not in client_blocked:
+								print("[WARNING] Connection blocked from " + str(host) + ":" + str(port) + ".")
+							client_blocked[host] = client_blocked.get(host, 0) + 1
 							c.close()
 							continue
 						else:
@@ -1153,9 +1128,8 @@ class Server(th.Thread):
 
 						# report(f"Connection accepted with {host}.")
 
-						self.log_client(c)
-
-						sc4mp_request_threads += 1
+						with sc4mp_request_threads_lock:
+							sc4mp_request_threads += 1
 
 						RequestHandler(c).start()	
 
@@ -1182,6 +1156,15 @@ class Server(th.Thread):
 
 			report("Shutting down...")
 			sc4mp_server_running = False
+			sc4mp_server_stopped = True
+
+			# Stop waiting for requests on idle connections, so they don't keep the server running until they time out (requests already being handled are left to finish)
+			for thread in th.enumerate():
+				if isinstance(thread, RequestHandler) and thread.waiting:
+					try:
+						thread.c.shutdown(socket.SHUT_RDWR)
+					except OSError:
+						pass
 
 
 	def socket(self) -> ServerSocket:
@@ -1336,46 +1319,6 @@ class Server(th.Thread):
 		else:
 			sc4mp_system_tray_icon_manager = None
 
-		'''global SC4MP_HOST
-		global SC4MP_PORT
-		global SC4MP_SERVER_ID
-		global SC4MP_SERVER_NAME
-		global SC4MP_SERVER_DESCRIPTION
-
-		report("Loading config...")
-
-		config_path = os.path.join(sc4mp_server_path, "serverconfig.ini")
-
-		try:
-
-			config = configparser.RawConfigParser()
-			config.read(config_path)
-
-			SC4MP_HOST = config.get('server', "host")
-			SC4MP_PORT = int(config.get('server', 'port'))
-			SC4MP_SERVER_ID = config.get('server', "server_id")
-			SC4MP_SERVER_NAME = config.get('server', "server_name")
-			SC4MP_SERVER_DESCRIPTION = config.get('server', "server_description")
-
-		except Exception:
-
-			config.remove_section('server')
-			config.add_section('server')
-			config.set('server', 'host', default_host)
-			config.set('server', 'port', default_port)
-			config.set('server', 'server_id', default_server_id)
-			config.set('server', 'server_name', default_server_name)
-			config.set('server', 'server_description', default_server_description)
-			
-			with open(config_path, 'wt') as config_file:
-				config.write(config_file)
-
-			SC4MP_HOST = default_host
-			SC4MP_PORT = default_port
-			SC4MP_SERVER_ID = default_server_id
-			SC4MP_SERVER_NAME = default_server_name
-			SC4MP_SERVER_DESCRIPTION = default_server_description'''
-
 
 	def check_updates(self, periodic=False) -> bool:
 		"""Checks for an update, and starts `updater.bat` to install it. Returns `True` if it did, in which case this server has to exit."""
@@ -1403,10 +1346,10 @@ class Server(th.Thread):
 
 					# Get latest release info
 					try:
-						with urllib.request.urlopen(f"https://api.github.com/repos/{SC4MP_GITHUB_REPO}/releases/latest", timeout=10) as url:
+						with open_url(f"https://api.github.com/repos/{SC4MP_GITHUB_REPO}/releases/latest") as url:
 							latest_release_info = json.load(url)
 					except urllib.error.URLError as e:
-						raise ServerException("GitHub API call timed out.") from e
+						raise ServerException(f"Unable to reach GitHub ({e.reason}).") from e
 
 					# Download the update if the version doesn't match
 					if force_update or unformat_version(latest_release_info["tag_name"]) > unformat_version(SC4MP_VERSION):
@@ -1471,8 +1414,8 @@ class Server(th.Thread):
 									os.unlink(destination)
 
 								# Download file
-								download_size = int(urllib.request.urlopen(download_url).headers["Content-Length"])
-								with urllib.request.urlopen(download_url) as rfile:
+								download_size = int(open_url(download_url).headers["Content-Length"])
+								with open_url(download_url) as rfile:
 									with open(destination, "wb") as wfile:
 										download_size_downloaded = 0
 										while download_size_downloaded < download_size:
@@ -1969,7 +1912,7 @@ class BackupsManager(th.Thread):
 
 			set_thread_name("BakThread", enumerate=False)
 
-			while not sc4mp_server_running:
+			while not sc4mp_server_running and not sc4mp_server_stopped:
 				
 				time.sleep(SC4MP_DELAY)
 
@@ -2237,7 +2180,7 @@ class DatabaseManager(th.Thread, Database):
 
 			global sc4mp_server_running
 
-			while not sc4mp_server_running:
+			while not sc4mp_server_running and not sc4mp_server_stopped:
 				time.sleep(SC4MP_DELAY)
 
 			set_thread_name("DbThread")
@@ -2274,6 +2217,7 @@ class RegionsManager(th.Thread):
 		self.tasks = []
 		self.outputs = {}
 		self.claims = {}	# accepted save pushes that founded or took over a city, by save ID
+		self.md5s = {}	# the md5 of savegames by their path, with the size and modified time it was worked out for (see `get_md5`)
 		#self.lastmtime = self.get_mtime()
 
 
@@ -2284,7 +2228,7 @@ class RegionsManager(th.Thread):
 
 			global sc4mp_server_running
 
-			while not sc4mp_server_running:
+			while not sc4mp_server_running and not sc4mp_server_stopped:
 				
 				time.sleep(SC4MP_DELAY)
 
@@ -2322,7 +2266,7 @@ class RegionsManager(th.Thread):
 							task = self.tasks.pop(0)
 
 							# Read values from tuple
-							save_id, user_id, region, savegame = task
+							save_id, user_id, region, savegame, base_hashcode = task
 
 							report('Processing task "' + save_id + '"...', self)
 
@@ -2416,58 +2360,114 @@ class RegionsManager(th.Thread):
 								# Filter out claims of users who have exhausted their total claims
 								#TODO
 
+								# Filter out savegames the region database can't be updated from (eg. a missing or broken budget subfile)
+								#  -> This is checked before anything is changed, so a broken push can't change its neighbours or the city's savegame
+								if save_id not in self.outputs:
+									try:
+										savegame.get_cSC4BudgetSimulator()
+										file_md5(savegame.decompress_subfile("2990c1e5"))
+									except Exception as e:
+										print(f"[WARNING] Unable to read the budget or date of \"{savegameCityName}\": {e!r}")
+										self.outputs[save_id] = "Invalid savegame."
+									if savegameSizeX not in (1, 2, 4) or savegameSizeY != savegameSizeX:
+										self.outputs[save_id] = "Invalid city size."
+
 								# Proceed if save push has not been filtered out
 								if save_id not in self.outputs:
 
-									# Delete previous save file if it exists
-									if "filename" in entry and entry["filename"] is not None:
-										previous_filename = os.path.join(sc4mp_server_path, "Regions", region, entry["filename"])
-										if os.path.exists(previous_filename):
-											os.remove(previous_filename)
+									# Give the neighbours' savegames this city's deals with them (eg. selling power) and their end of its connections, like SC4 does
+									#  -> If that fails, the push is stored as it is, and the neighbours that weren't synced yet aren't synced
+									synced_neighbors = []
+									kept_savegame = None
+									synced_deals = entry.get("synced_deals", [])
+									try:
+										kept_savegame, synced_neighbors, synced_deals = self.sync_neighbors(save_id, user_id, region, data, coords, savegame, base_hashcode)
+									except Exception as e:
+										print(f"[WARNING] Unable to sync the neighbours of \"{savegameCityName}\": {e!r}")
+
+									# The neighbours' savegames were replaced, so the region database gets their new hashcodes now
+									#  -> That way it matches the files on disk even if storing this city fails
+									if synced_neighbors:
+										self.update_json(data_filename, data)
+
+									kept_something = kept_savegame is not None
+									pushed_filename = savegame.filename
+									if kept_something:
+										savegame.close()
+										savegame = kept_savegame
+									filename = savegame.filename
+
+									# Copy save file from temporary directory to backup directory
+									backup_directory = os.path.join(sc4mp_server_path, "Regions", region, "_Backups", coords)
+									if not os.path.exists(backup_directory):
+										os.makedirs(backup_directory)
+									self.prune_savegame_backups(backup_directory)
+									# Also the savegame as it was pushed, if the server kept something in it
+									#  -> The mayor may go on playing from it, and their next push must find the savegame it started from (see `sync_neighbors`)
+									#  -> It's copied before the stored one, so the stored one is the newest backup
+									if kept_something and base_hashcode is not None:
+										shutil.copy(pushed_filename, self.get_backup_filename(backup_directory))
+									shutil.copy(filename, self.get_backup_filename(backup_directory))
+
+									# The previous save file, deleted only once the new one is stored and recorded
+									previous_filename = entry.get("filename")
 
 									# Set new filename
 									new_filename = set_savegame_filename(savegameX, savegameY, savegameCityName, savegameMayorName, savegameModeFlag)
 									new_filename_oldscheme = f"{coords}.sc4"
 
 									# Copy save file from temporary directory to regions directory (use old naming scheme if new one causes an error)
+									# The copy replaces the old file in one step, so the city always has a whole savegame, even if the server stops midway.
 									destination_directory = os.path.join(sc4mp_server_path, "Regions", region)
 									try:
 										destination = os.path.join(destination_directory, new_filename)
-										if os.path.exists(destination):
-											os.remove(destination)
-										shutil.copy(filename, destination)
+										self.store_file(filename, destination)
 									except Exception:
-										destination = os.path.join(destination_directory, new_filename_oldscheme)
-										if os.path.exists(destination):
+										new_filename = new_filename_oldscheme
+										destination = os.path.join(destination_directory, new_filename)
+										self.store_file(filename, destination)
+
+									# Whether the new file has another name than the previous one (eg. the city was renamed), so both are on disk for now
+									renamed = previous_filename is None or os.path.normcase(previous_filename) != os.path.normcase(new_filename)
+
+									try:
+
+										# Set entry values
+										# A city is new if it's established on a tile that never had one: no established savegame (`gamemode`) and no mayor name, which only established cities have
+										founded = savegameModeFlag != 0 and not entry.get("gamemode") and not entry.get("mayor_name")
+										entry["filename"] = new_filename
+										entry["owner"] = user_id
+										entry["modified"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+										entry["reclaimed"] = reclaimed or entry.get("reclaimed", False)
+										if synced_deals:
+											entry["synced_deals"] = synced_deals
+										else:
+											entry.pop("synced_deals", None)
+										if reclaimed:
+											entry["last_mayor_name"] = entry.get("mayor_name", None)
+										set_savegame_data(entry, savegame)
+
+										# Update database
+										self.update_json(data_filename, data)
+
+									except Exception:
+
+										# The region database still has the previous file, so a new file with another name is removed
+										#  -> Otherwise the tile would have two savegames, and the game would show two cities on it
+										if renamed:
 											os.remove(destination)
-										shutil.copy(filename, destination)
+										raise
 
-									# Copy save file from temporary directory to backup directory
-									backup_directory = os.path.join(sc4mp_server_path, "Regions", region, "_Backups", coords)
-									if not os.path.exists(backup_directory):
-										os.makedirs(backup_directory)
-									while (sc4mp_config["BACKUPS"]["max_savegame_backups"] is not None and len(os.listdir(backup_directory)) > sc4mp_config["BACKUPS"]["max_savegame_backups"]):
-										delete_filename = random.choice(os.listdir(backup_directory))
-										if delete_filename == "reset.sc4":
-											continue
-										os.remove(os.path.join(backup_directory, delete_filename))
-									destination = os.path.join(backup_directory, datetime.now().strftime("%Y%m%d%H%M%S") + ".sc4")
-									shutil.copy(filename, destination)
-									#TODO delete old backups
-
-									# Set entry values
-									# A city is new if it's established on a tile that never had one: no established savegame (`gamemode`) and no mayor name, which only established cities have
-									founded = savegameModeFlag != 0 and not entry.get("gamemode") and not entry.get("mayor_name")
-									entry["filename"] = new_filename
-									entry["owner"] = user_id
-									entry["modified"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-									entry["reclaimed"] = reclaimed or entry.get("reclaimed", False)
-									if reclaimed:
-										entry["last_mayor_name"] = entry.get("mayor_name", None)
-									set_savegame_data(entry, savegame)
-
-									# Update database
-									self.update_json(data_filename, data)
+									# Delete previous save file if it has another name
+									#  -> Only now, so a failure before this leaves the city with its previous savegame
+									#  -> A file that can't be deleted is only reported, since the new savegame is already stored and recorded
+									if renamed and previous_filename is not None:
+										previous_path = os.path.join(destination_directory, previous_filename)
+										try:
+											if os.path.exists(previous_path):
+												os.remove(previous_path)
+										except Exception as e:
+											print(f"[WARNING] Unable to delete the previous savegame of \"{savegameCityName}\": {e!r}")
 
 									# Mark regions as modified
 									self.regions_modified = True
@@ -2487,6 +2487,11 @@ class RegionsManager(th.Thread):
 									self.outputs[save_id] = "ok"
 
 									# Push channel event
+									# Also to the mayor who pushed it if the server kept something in it (see `sync_neighbors`), so their launcher downloads it
+									#  -> Not with older launchers (no `base_hashcode`), which would replace the city's savegame while the game has it open
+									exclude = [user_id]
+									if kept_something and base_hashcode is not None:
+										exclude = None
 									sc4mp_event_channel.push(
 										'save', {
 											'user_id': user_id,
@@ -2495,8 +2500,28 @@ class RegionsManager(th.Thread):
 											'coords': (savegameX, savegameY),
 											'filename': entry['filename']
 										},
-										exclude=[user_id]
+										exclude=exclude
 									)
+
+									# And for the neighbours the server changed
+									#  -> Not to a neighbour's mayor whose launcher is older or not known yet, since they may have that city open in the game
+									#  -> An older launcher would replace its savegame while the game has it open, and newer ones are only known once they push
+									#  -> So a mayor with a newer launcher who hasn't pushed to this server yet only gets the change when the launcher next compares all savegames (eg. when it reconnects), and the server keeps its change in their next push either way (see `sync_neighbors`)
+									for neighbor_coords in synced_neighbors:
+										neighbor_owner = data[neighbor_coords].get("owner")
+										neighbor_exclude = None
+										if neighbor_owner is not None and not (sc4mp_users_database_manager.get(neighbor_owner) or {}).get("sends_base_hashcodes"):
+											neighbor_exclude = [neighbor_owner]
+										sc4mp_event_channel.push(
+											'save', {
+												'user_id': user_id,
+												'save_id': save_id,
+												'region': region,
+												'coords': tuple(int(value) for value in neighbor_coords.split("_")),
+												'filename': data[neighbor_coords]['filename']
+											},
+											exclude=neighbor_exclude
+										)
 
 							except Exception as e:
 
@@ -2548,11 +2573,17 @@ class RegionsManager(th.Thread):
 
 
 	def load_json(self, filename):
-		
+		"""
+		Returns the region database in `filename`, or an empty one if there's no file yet.
+
+		A file that can't be read raises an error, so the push is refused.
+		Otherwise the push would be stored in an empty database, which would then replace the file and lose every other city.
+		"""
+
 		try:
 			with open(filename, 'r') as file:
 				return json.load(file)
-		except Exception:
+		except FileNotFoundError:
 			return {}
 
 	
@@ -2565,17 +2596,548 @@ class RegionsManager(th.Thread):
 			file.flush()
 			os.fsync(file.fileno())
 		try:
-			os.replace(temp_filename, filename)
-		except PermissionError:
-			# On Windows, the replace fails while another process or thread has the file open, so fall back to writing in place
-			with open(filename, 'w') as file:
-				json.dump(data, file, indent=4)
+			self.replace_file(temp_filename, filename)
+		except Exception:
 			os.unlink(temp_filename)
+			raise
+
+
+	REPLACE_ATTEMPTS = 20	# times a file is tried to be replaced before giving up (see `replace_file`)
+
+
+	def replace_file(self, source, destination):
+		"""
+		Moves `source` over `destination` in one step, trying again for a moment if it fails with a permission error.
+
+		On Windows, a file can't be replaced while another process or thread has it open (eg. while it's being copied for a download).
+		That's only for a moment, so it's tried again.
+		If it still fails, the error is raised, and the destination is left as it was.
+		"""
+
+		for attempt in range(self.REPLACE_ATTEMPTS):
+			try:
+				os.replace(source, destination)
+				return
+			except PermissionError:
+				if attempt == self.REPLACE_ATTEMPTS - 1:
+					raise
+				time.sleep(SC4MP_DELAY)
+
+
+	def store_file(self, source, destination):
+		"""
+		Copies `source` to `destination`, replacing it.
+
+		The copy is written next to the destination first, then put in its place in one step.
+		So a crash or error can't leave the destination missing or only partly written.
+		"""
+
+		temp_filename = f"{destination}.tmp"
+		try:
+			shutil.copy(source, temp_filename)
+			with open(temp_filename, "r+b") as file:	# for writing, since Windows can't flush a file opened only for reading
+				file.flush()
+				os.fsync(file.fileno())
+			self.replace_file(temp_filename, destination)
+		except Exception:
+			if os.path.exists(temp_filename):
+				os.remove(temp_filename)
+			raise
 
 
 	def get_mtime(self):
 
 		return os.path.getmtime(os.path.join(sc4mp_server_path, "Regions"))
+
+
+	# The connection types that are networks SC4 builds at the border
+	#  -> Rail, road, highway, power line, pipe, subway, light rail, avenue, the NAM's RHW, monorail and ground highway
+	#  -> Not 9, which SC4 adds wherever water meets the border, so it isn't a network
+	#  -> Streets and one-way roads make no connections, so they have no type
+	NETWORK_CONNECTION_TYPES = (1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12)
+
+	MAX_SYNCED_DEALS = 6	# deals between two cities: one of each type (buying and selling power, water and garbage)
+
+	# Connection changes synced to one neighbour in one push: one for each cell of the longest border two cities can share (4 tiles of 64 cells)
+	#  -> That's more than a mayor makes between saves, even a whole border of connections the first time a city is pushed
+	#  -> But a broken or malicious push can't fill the neighbour's list
+	MAX_SYNCED_CONNECTIONS = 256
+
+	# The amounts (eg. of power) and price of a deal synced to a neighbour. The deals of real savegames are for 1,000 and cost 151
+	#  -> So these are far more than a real city's, but not amounts that break the neighbour's budget
+	MAX_DEAL_AMOUNT = 1_000_000
+	MAX_DEAL_PRICE = 1_000_000
+
+	DEAL_SIZE = 76	# bytes of a deal synced to a neighbour: the size of real ones, which have no properties, so a deal can't carry other data in them
+
+	# A city's newest savegame backups, which pruning never deletes, since a mayor's next push may have started from one (see `sync_neighbors`)
+	KEPT_RECENT_BACKUPS = 10
+
+
+	def get_md5(self, path):
+		"""
+		Returns the md5 of a savegame.
+
+		It's remembered with the file's size and modified time, and worked out again only if one of them changed.
+		Only for backups: they never change once written, and reading whole savegames on every push would make the other pushes wait.
+		Not for the cities' savegames, which can be replaced by one of the same size within the modified time's precision.
+		"""
+
+		stat = os.stat(path)
+		remembered = self.md5s.get(path)
+		if remembered is not None and remembered[0] == stat.st_size and remembered[1] == stat.st_mtime_ns:
+			return remembered[2]
+		hashcode = md5(path)
+		self.md5s[path] = (stat.st_size, stat.st_mtime_ns, hashcode)
+		return hashcode
+
+
+	def prune_savegame_backups(self, backup_directory):
+		"""
+		Deletes random savegame backups in `backup_directory` until there are no more than `max_savegame_backups`.
+
+		Never `reset.sc4`, or the newest few, since a mayor's next push may have started from one of them (see `sync_neighbors`).
+		"""
+
+		maximum = sc4mp_config["BACKUPS"]["max_savegame_backups"]
+		if maximum is None:
+			return
+		kept = min(self.KEPT_RECENT_BACKUPS, max(maximum - 1, 0))	# within the maximum, with room for `reset.sc4`
+		filenames = self.get_backup_filenames(backup_directory)
+		deletable = filenames[:len(filenames) - kept]
+		while deletable and len(os.listdir(backup_directory)) > maximum:
+			delete_filename = random.choice(deletable)
+			deletable.remove(delete_filename)
+			os.remove(os.path.join(backup_directory, delete_filename))
+			self.md5s.pop(os.path.join(backup_directory, delete_filename), None)
+
+
+	def get_backup_filenames(self, backup_directory):
+		"""
+		Returns the names of the savegame backups in `backup_directory`, oldest first, without `reset.sc4`.
+
+		They're sorted by when they were written, not by name.
+		The names are in local time, so they go back an hour when the clocks change.
+		Backups written within the same moment are sorted by name, which numbers them in order (see `get_backup_filename`).
+		"""
+
+		filenames = [filename for filename in os.listdir(backup_directory) if filename != "reset.sc4"]
+		return sorted(filenames, key=lambda filename: (os.path.getmtime(os.path.join(backup_directory, filename)), filename))
+
+
+	def get_backup_filename(self, backup_directory):
+		"""
+		Returns the path for a new savegame backup in `backup_directory`, named by the time it's made.
+
+		A number is added if a backup was already made in that second (eg. a city pushed right after a neighbour's push synced it).
+		So it doesn't replace that one.
+		"""
+
+		name = datetime.now().strftime("%Y%m%d%H%M%S")
+		filename = os.path.join(backup_directory, f"{name}.sc4")
+		number = 1
+		while os.path.exists(filename):
+			filename = os.path.join(backup_directory, f"{name}_{number:03}.sc4")	# padded, so _010 sorts after _002
+			number += 1
+		return filename
+
+
+	def sync_neighbors(self, save_id, user_id, region, data, coords, savegame, base_hashcode):
+		"""
+		Makes the changes SC4 would make to the neighbours' savegames when it saves this city.
+
+		When SC4 saves a city, it also rewrites the neighbours' savegames.
+		It gives them their deals with the saved city (eg. buying its power).
+		And it gives them the connections (eg. a power line) made or removed at their border, which SC4 builds or removes on their
+		side when they're next loaded.
+		Only the saved city is pushed, so on the server a deal cancelled in one city would come back from the other's savegame.
+		And a neighbour would never get its end of a connection.
+		So the server makes the same changes to the neighbours' savegames, worked out from the pushed savegame.
+		Only the cities along its edges are changed.
+
+		A mayor may have had their city open while a neighbour changed the deals with it on the server.
+		Then their push doesn't have the change.
+		So the launcher sends the md5 of the savegame the game had when it saved (`base_hashcode`).
+		That's the one it loaded, or a later copy from the server whose changes the SC4MP DLL made in game.
+		What happens depends on which savegame that is:
+		- The server's savegame: the push has what the mayor saw, so its deals are synced.
+		- An older one of the server's, found in the backups: the deals the mayor changed since are synced.
+		  The deals the server changed since (`synced_deals`) that the mayor didn't change are kept as they are on the server.
+		  They're also kept in the pushed savegame.
+		  So are the connection changes still waiting for the city on the server, other than the ones the game made when it loaded it.
+		  And the connections the mayor removed since are removed from the neighbours.
+		- Another one: the deals the server changed since are kept as they are on the server.
+		  So are the connection changes still waiting for the city there.
+		- None (older launchers, or the game monitor didn't see the city load): the same as for another one.
+		  Except that a push with deals with that neighbour is synced, since the mayor made or kept them.
+		Nothing is kept in a city pushed by a mayor who isn't the tile's owner (eg. on a reclaimed tile).
+		That's another city, without the previous one's deals and connections.
+
+		Returns three things:
+		- A copy of the pushed savegame with what was kept, or `None` if nothing was.
+		- The coordinates of the neighbours whose savegames were replaced.
+		- The city's new `synced_deals`, which the caller stores with the city, since they're only true once it's stored.
+		The neighbours are changed one by one, and one that can't be changed is skipped.
+		Nothing that can fail runs after a neighbour was replaced, so the caller always learns which neighbours were.
+		"""
+
+		entry = data[coords]
+
+		region_view = savegame.get_SC4ReadRegionalCity()
+		if region_view["neighborDeals"] is None:
+			print(f"[WARNING] Unable to read the region view of {coords}, so its neighbours aren't synced.")
+			return None, [], entry.get("synced_deals", [])	# eg. a savegame of another version of SC4
+		tile = (region_view["tileXLocation"], region_view["tileYLocation"])
+		size = region_view["citySizeX"]
+
+		# The cities of the region, by the tiles they're on, to find the city a tile is in
+		city_tiles = {}
+		for city_coords, city_entry in data.items():
+			try:
+				x, y = [int(value) for value in city_coords.split("_")]
+			except ValueError:
+				continue
+			if city_coords != coords and city_entry and city_entry.get("filename") and isinstance(city_entry.get("size"), int) and 0 < city_entry["size"] <= 4:
+				for tile_x in range(x, x + city_entry["size"]):
+					for tile_y in range(y, y + city_entry["size"]):
+						city_tiles[(tile_x, tile_y)] = city_coords
+		for tile_x in range(tile[0], tile[0] + size):
+			for tile_y in range(tile[1], tile[1] + size):
+				city_tiles[(tile_x, tile_y)] = coords
+
+		def get_deal_coords(deal):
+			"""
+			The coordinates of the other city of one of this city's deals.
+
+			`None` if it isn't a deal of a known type between this city and another.
+			"""
+			if struct.unpack_from("<I", deal, 2)[0] not in range(0x4773ffe0, 0x4773ffe6):
+				return None
+			deal_cities = [city_tiles.get(deal_tile) for deal_tile in SC4Savegame.get_neighbor_deal_tiles(deal)]
+			if coords not in deal_cities:
+				return None
+			for deal_coords in deal_cities:
+				if deal_coords != coords:
+					return deal_coords
+			return None
+
+		def get_deals(deals, neighbor_coords):
+			"""
+			This city's deals with a neighbour.
+			"""
+			return [deal for deal in deals[0] + deals[1] if get_deal_coords(deal) == neighbor_coords]
+
+		def is_valid_deal(deal):
+			"""
+			Whether a deal of this city can be copied into a neighbour's savegame: it looks exactly like a real city's deal.
+
+			The pushed savegame comes from a player, so a broken or malicious one mustn't give the neighbour a deal that costs or pays
+			an absurd amount, or that carries other data in its properties.
+			Real deals are 76 bytes, with no properties: the count of properties (after their list's version, at 66) is 0.
+			Their amounts (at 14, 18 and 50) and their price (at 22) must be ones a real city's deal can have.
+			"""
+			if len(deal) != self.DEAL_SIZE or struct.unpack_from("<I", deal, 68)[0] != 0:
+				return False
+			for offset in (14, 18, 50):
+				amount = struct.unpack_from("<i", deal, offset)[0]
+				if not 0 <= amount <= self.MAX_DEAL_AMOUNT:
+					return False
+			price = struct.unpack_from("<q", deal, 22)[0]
+			return 0 <= price <= self.MAX_DEAL_PRICE
+
+		def get_deal_meanings(deals):
+			"""
+			What deals are, as `(type, seller's tile, buyer's tile)`, with the buying type (eg. buying power) for both sides.
+
+			The two cities' records of the same deal differ: one buys what the other sells, and the two tiles are swapped.
+			So deals are compared by this, not by their bytes.
+			"""
+			meanings = set()
+			for deal in deals:
+				deal_type = struct.unpack_from("<I", deal, 2)[0]
+				other_tile, city_tile = SC4Savegame.get_neighbor_deal_tiles(deal)
+				if deal_type % 2 == 1:
+					meanings.add((deal_type - 1, city_tile, other_tile))	# a selling type, which comes right after its buying type
+				else:
+					meanings.add((deal_type, other_tile, city_tile))
+			return meanings
+
+		def get_neighbor_cell(connection, neighbor_x, neighbor_y, neighbor_size):
+			"""
+			The cell of the neighbour's end of one of this city's connections, in the neighbour's cells.
+
+			`None` if the connection doesn't go to that neighbour.
+			A connection's `x` and `z` are the cell just outside the city's edge, which is just inside the neighbour's edge.
+			The neighbour's end is recorded the same way: the cell just outside the neighbour's edge.
+			That's the cell just inside this city's edge, counted from the neighbour's corner.
+			"""
+			_, x, z = connection
+			inner_x = min(max(x, 0), size * 64 - 1)
+			inner_z = min(max(z, 0), size * 64 - 1)
+			if (inner_x == x) == (inner_z == z):
+				return None	# not at an edge, or at a corner
+			neighbor_cell_x = (tile[0] - neighbor_x) * 64 + inner_x
+			neighbor_cell_z = (tile[1] - neighbor_y) * 64 + inner_z
+			beside = neighbor_cell_x in (-1, neighbor_size * 64) and 0 <= neighbor_cell_z < neighbor_size * 64
+			above_or_below = neighbor_cell_z in (-1, neighbor_size * 64) and 0 <= neighbor_cell_x < neighbor_size * 64
+			if not beside and not above_or_below:
+				return None
+			return neighbor_cell_x, neighbor_cell_z
+
+		temp_directory = os.path.join(sc4mp_server_path, "_Temp", "inbound", save_id, "neighbors")
+		os.makedirs(temp_directory, exist_ok=True)
+
+		# The server's savegame of this city, and whether the push started from it
+		previous_region_view = None
+		started_from_server = True
+		if entry.get("filename"):
+			previous_filename = os.path.join(sc4mp_server_path, "Regions", region, entry["filename"])
+			if os.path.exists(previous_filename):
+				with SC4Savegame(previous_filename, error_callback=show_error) as previous:
+					previous_region_view = previous.get_SC4ReadRegionalCity()
+				if previous_region_view["neighborDeals"] is None or (previous_region_view["tileXLocation"], previous_region_view["tileYLocation"]) != tile:
+					print(f"[WARNING] Unable to read the region view of the server's savegame of {coords}, so its neighbours aren't synced.")
+					return None, [], entry.get("synced_deals", [])
+				started_from_server = base_hashcode == md5(previous_filename)	# not remembered, since this file is replaced in place, maybe within the same second
+
+		# Otherwise the older savegame of the server's that the push started from, if it's in the backups
+		#  -> All of the city's backups are checked, newest first, since every neighbour's push that changes this city adds one
+		#  -> In a busy region, the savegame a mayor loaded can be many backups old by the time they save
+		#  -> Their md5s are remembered (see `get_md5`), so each backup is only read once
+		base_region_view = None
+		if not started_from_server and base_hashcode is not None:
+			backup_directory = os.path.join(sc4mp_server_path, "Regions", region, "_Backups", coords)
+			if os.path.isdir(backup_directory):
+				for backup_filename in reversed(self.get_backup_filenames(backup_directory)):
+					backup_path = os.path.join(backup_directory, backup_filename)
+					if os.path.isfile(backup_path) and self.get_md5(backup_path) == base_hashcode:
+						with SC4Savegame(backup_path, error_callback=show_error) as base:
+							base_region_view = base.get_SC4ReadRegionalCity()
+						if base_region_view["neighborDeals"] is None or (base_region_view["tileXLocation"], base_region_view["tileYLocation"]) != tile:
+							base_region_view = None
+						break
+
+		def get_waiting_connections(view):
+			"""
+			The connections a city has, or is about to get when it's next loaded.
+			"""
+			waiting = set(view["neighborConnections"])
+			for change in view["pendingConnections"]:
+				connection_type, x, z, added = struct.unpack("<IiiB", change)
+				if added:
+					waiting.add((connection_type, x, z))
+				else:
+					waiting.discard((connection_type, x, z))
+			return waiting
+
+		# Whether to keep what the server changed in this city since it was loaded
+		#  -> Not if the push started from the server's savegame, since it has the changes
+		#  -> Not if it's from another mayor (eg. on a reclaimed tile), whose city isn't the one the server changed
+		keep = not started_from_server and entry.get("owner") == user_id
+
+		# The neighbours whose deals with this city are kept as they are on the server, and those deals
+		#  -> They're among the neighbours whose deals with this city the server changed since it was last pushed from the server's savegame
+		kept_from = []
+		kept_deals = []
+		if keep:
+			for neighbor_coords in entry.get("synced_deals", []):
+				deals = get_deals(region_view["neighborDeals"], neighbor_coords)
+				server_deals = get_deals(previous_region_view["neighborDeals"], neighbor_coords)
+				if get_deal_meanings(deals) == get_deal_meanings(server_deals):
+					continue	# the push has them, so the mayor has them now
+				if base_hashcode is None and deals:
+					continue	# the mayor made or kept deals with that neighbour
+				if base_region_view is not None and get_deal_meanings(deals) != get_deal_meanings(get_deals(base_region_view["neighborDeals"], neighbor_coords)):
+					continue	# the mayor changed them since (eg. cancelled one), so theirs are synced
+				kept_from.append(neighbor_coords)
+				kept_deals += server_deals
+
+		# Keep those deals as they are on the server, and the connection changes still waiting for this city there
+		#  -> The game makes waiting changes when it loads the city, so the ones still waiting on the server are the ones it didn't load
+		kept_savegame = None
+		if keep:
+			deals = [[deal for deal in deals_list if get_deal_coords(deal) not in kept_from] for deals_list in region_view["neighborDeals"]]
+			deals[1] += kept_deals
+			pending = list(region_view["pendingConnections"])
+			base_pending = []
+			if base_region_view is not None:
+				base_pending = base_region_view["pendingConnections"]	# the game made these when it loaded the city
+			for change in previous_region_view["pendingConnections"]:
+				connection_type, x, z, added = struct.unpack("<IiiB", change)
+				if added and base_region_view is None:
+					# An assumption, since without the savegame the push started from, the server can't tell what the game loaded
+					#  -> A connection waiting on the server that the city doesn't have is taken as one the game built when it loaded the city, and the mayor removed since
+					#  -> It may instead be one a neighbour made while the city was open, which the city then doesn't get
+					#  -> Taking it as removed means a connection the mayor removed never comes back
+					continue
+				if change not in pending and change not in base_pending and ((connection_type, x, z) in region_view["neighborConnections"]) != (added != 0):
+					# It replaces a change still waiting in the push for the same connection, like for the neighbours below
+					#  -> The server's change is the newer one: the push only has what the city had when it was loaded or last synced in game
+					pending = [other for other in pending if struct.unpack("<IiiB", other)[:3] != (connection_type, x, z)]
+					pending.append(change)
+			if deals != region_view["neighborDeals"] or pending != region_view["pendingConnections"]:
+				region_view["neighborDeals"] = deals
+				region_view["pendingConnections"] = pending
+				kept_filename = os.path.join(temp_directory, "kept.sc4")
+				savegame.write_SC4ReadRegionalCity(kept_filename)
+
+				# Opened and checked now, before any neighbour is changed
+				#  -> If this failed after a neighbour was replaced, the caller wouldn't learn which neighbours were
+				kept_savegame = SC4Savegame(kept_filename, error_callback=show_error)
+				if kept_savegame.get_SC4ReadRegionalCity()["neighborDeals"] is None:
+					kept_savegame.close()
+					raise ServerException("The savegame can't be read with what was kept.")
+				report(f"- kept what the server changed in {coords} since it was loaded", self)
+
+		# The kept savegame is closed if anything fails before the neighbours are changed, so its file isn't left open
+		try:
+
+			# The connections made in this city since it was last pushed
+			#  -> Connections already there, or about to be, aren't synced again, so a neighbour that removed its end doesn't get it back
+			#  -> And the connections removed since the savegame the push started from, if it's the server's or one of its backups
+			#  -> Another savegame may not have the newer connections, so nothing is removed then
+			#  -> A connection the city was about to get counts as one it had, because the game made it when it loaded the city, or the SC4MP DLL did while it was open
+			connections = set(region_view["neighborConnections"])
+			previous_connections = set()
+			if previous_region_view is not None:
+				previous_connections = get_waiting_connections(previous_region_view)
+			added_connections = [connection for connection in region_view["neighborConnections"] if connection not in previous_connections and connection[0] in self.NETWORK_CONNECTION_TYPES]
+			removed_connections = []
+			base_connections = None
+			if started_from_server and previous_region_view is not None:
+				base_connections = previous_connections
+			elif base_region_view is not None:
+				base_connections = get_waiting_connections(base_region_view)
+			if base_connections is not None:
+				removed_connections = [connection for connection in sorted(base_connections) if connection not in connections and connection[0] in self.NETWORK_CONNECTION_TYPES]
+
+			# Not the connections this city is about to lose (a neighbour removed its end)
+			for change in region_view["pendingConnections"]:
+				connection_type, x, z, added = struct.unpack("<IiiB", change)
+				if not added and (connection_type, x, z) in added_connections:
+					added_connections.remove((connection_type, x, z))
+
+		except Exception:
+			if kept_savegame is not None:
+				kept_savegame.close()
+			raise
+
+		synced_neighbors = []
+		for neighbor_coords in sorted(set(city_tiles.values())):
+
+			if neighbor_coords == coords:
+				continue
+			x, y = [int(value) for value in neighbor_coords.split("_")]
+			neighbor_entry = data[neighbor_coords]
+			neighbor_size = neighbor_entry["size"]
+
+			# Only cities along an edge can have deals and connections
+			beside = (x + neighbor_size == tile[0] or tile[0] + size == x) and y < tile[1] + size and tile[1] < y + neighbor_size
+			above_or_below = (y + neighbor_size == tile[1] or tile[1] + size == y) and x < tile[0] + size and tile[0] < x + neighbor_size
+			if not beside and not above_or_below:
+				continue
+
+			try:
+
+				neighbor_filename = os.path.join(sc4mp_server_path, "Regions", region, neighbor_entry["filename"])
+				if not os.path.exists(neighbor_filename):
+					continue
+
+				temp_filename = os.path.join(temp_directory, f"{neighbor_coords}.sc4")
+				with SC4Savegame(neighbor_filename, error_callback=show_error) as neighbor:
+
+					neighbor_region_view = neighbor.get_SC4ReadRegionalCity()
+					if neighbor_region_view["neighborDeals"] is None or (neighbor_region_view["tileXLocation"], neighbor_region_view["tileYLocation"]) != (x, y) or neighbor_region_view["citySizeX"] != neighbor_size:
+						print(f"[WARNING] Unable to read the region view of {neighbor_coords}, so it isn't synced with {coords}.")
+						continue
+
+					# Nothing to do for a city that isn't established (in mayor mode): SC4 builds all its neighbours' connections when it is
+					if not neighbor_region_view["modeFlag"]:
+						continue
+
+					# Its deals with this city are made the same as this city's deals with it, unless the server's are kept (see above)
+					#  -> Like SC4, the deals with other cities go in the first list and the ones with this city in the second
+					deals_changed = False
+					own_deals = get_deals(region_view["neighborDeals"], neighbor_coords)
+					refused = len(own_deals) > self.MAX_SYNCED_DEALS or len(own_deals) != len(set(struct.unpack_from("<I", deal, 2)[0] for deal in own_deals)) or not all(is_valid_deal(deal) for deal in own_deals)
+					if refused:
+						print(f"[WARNING] The deals of {coords} with {neighbor_coords} aren't ones a real city has (too many, two of a type, an amount or price out of range, or not the size of a real deal), so they aren't synced.")
+					if neighbor_coords not in kept_from and not refused:
+						neighbor_deals = neighbor_region_view["neighborDeals"][0] + neighbor_region_view["neighborDeals"][1]
+						other_deals = [deal for deal in neighbor_deals if coords not in [city_tiles.get(deal_tile) for deal_tile in SC4Savegame.get_neighbor_deal_tiles(deal)]]
+						if get_deal_meanings(own_deals) != get_deal_meanings([deal for deal in neighbor_deals if deal not in other_deals]):
+							neighbor_region_view["neighborDeals"] = [other_deals, own_deals]
+							deals_changed = True
+
+					# What's waiting for each of its connections: `True` if it has it or is about to get it, `False` if it's about to lose it
+					waiting = {connection: True for connection in neighbor_region_view["neighborConnections"]}
+					for change in neighbor_region_view["pendingConnections"]:
+						connection_type, cell_x, cell_z, added = struct.unpack("<IiiB", change)
+						waiting[(connection_type, cell_x, cell_z)] = added != 0
+
+					# It gets its end of the connections made to it in this city, and loses its end of the ones removed there
+					changes = []
+					for connections_list, added in [(added_connections, 1), (removed_connections, 0)]:
+						for connection in connections_list:
+							neighbor_cell = get_neighbor_cell(connection, x, y, neighbor_size)
+							if neighbor_cell is None:
+								continue
+							neighbor_connection = (connection[0], neighbor_cell[0], neighbor_cell[1])
+							if waiting.get(neighbor_connection, False) != (added != 0):
+								changes.append(struct.pack("<IiiB", connection[0], neighbor_cell[0], neighbor_cell[1], added))
+								waiting[neighbor_connection] = added != 0
+
+					if len(changes) > self.MAX_SYNCED_CONNECTIONS:
+						print(f"[WARNING] {coords} made or removed {len(changes)} connections to {neighbor_coords} since it was last pushed, so only the first {self.MAX_SYNCED_CONNECTIONS} are synced.")
+						changes = changes[:self.MAX_SYNCED_CONNECTIONS]
+
+					if not deals_changed and not changes:
+						continue
+
+					# A change replaces the one still waiting for the same connection (eg. a connection removed before the neighbour got it)
+					#  -> So the list doesn't grow with every push
+					changed = set(struct.unpack("<IiiB", change)[:3] for change in changes)
+					pending = [change for change in neighbor_region_view["pendingConnections"] if struct.unpack("<IiiB", change)[:3] not in changed]
+					neighbor_region_view["pendingConnections"] = pending + changes
+					neighbor.write_SC4ReadRegionalCity(temp_filename)
+
+				# Never replace a savegame with one that can't be read
+				with SC4Savegame(temp_filename, error_callback=show_error) as neighbor:
+					if neighbor.get_SC4ReadRegionalCity()["neighborDeals"] is None:
+						raise ServerException("The synced savegame can't be read.")
+
+				# Make sure the new savegame is on disk before it replaces the old one
+				#  -> So a crash can't leave an empty or partly written savegame
+				with open(temp_filename, "r+b") as file:	# for writing, since Windows can't flush a file opened only for reading
+					file.flush()
+					os.fsync(file.fileno())
+
+				# Its new hashcode is worked out before it's replaced, so nothing after the replace can fail
+				#  -> Otherwise the region database wouldn't be told that this neighbour was replaced
+				hashcode = md5(temp_filename)
+
+				# Keep a backup, like for pushed savegames, then replace it
+				backup_directory = os.path.join(sc4mp_server_path, "Regions", region, "_Backups", neighbor_coords)
+				os.makedirs(backup_directory, exist_ok=True)
+				self.prune_savegame_backups(backup_directory)
+				shutil.copy(neighbor_filename, self.get_backup_filename(backup_directory))
+				self.replace_file(temp_filename, neighbor_filename)
+
+			except Exception as e:
+
+				print(f"[WARNING] Unable to sync {neighbor_coords} with {coords}: {e!r}")
+				continue
+
+			# The neighbour's mayor may have the city open, so their next push won't have these deals
+			neighbor_entry["hashcode"] = hashcode
+			if deals_changed:
+				neighbor_synced = neighbor_entry.setdefault("synced_deals", [])
+				if coords not in neighbor_synced:
+					neighbor_synced.append(coords)
+			synced_neighbors.append(neighbor_coords)
+			report(f"- synced {neighbor_coords} with {coords}", self)
+
+		return kept_savegame, synced_neighbors, kept_from
 			
 
 class FileTablesManager(th.Thread):
@@ -2593,7 +3155,7 @@ class FileTablesManager(th.Thread):
 
 		try:
 
-			while (not sc4mp_server_running):
+			while (not sc4mp_server_running and not sc4mp_server_stopped):
 
 				time.sleep(SC4MP_DELAY)
 
@@ -2672,8 +3234,6 @@ class FileTablesManager(th.Thread):
 			filetable.append((checksum, stat.st_size, relpath))
 		self.checksums[kind] = checksums
 		self.filetables[rootpath] = filetable
-
-		#print(self.filetables[path])
 
 		print("- done.")
 
@@ -2781,6 +3341,9 @@ class RequestHandler(BaseRequestHandler):
 		# Set by `res_save()`, so its temporary files can be purged if the save is rejected
 		self.save_id = None
 
+		# Whether it's still waiting for the request, so the connection can be closed when the server stops
+		self.waiting = True
+
 
 	def run(self):
 
@@ -2792,7 +3355,10 @@ class RequestHandler(BaseRequestHandler):
 
 			try:
 
+				sc4mp_server.log_client(self.c)
+
 				self.recv_request()
+				self.waiting = False
 
 				# Not pings, which every launcher sends every few seconds, so they'd flood the log
 				if self.command != "Ping":
@@ -2818,11 +3384,14 @@ class RequestHandler(BaseRequestHandler):
 
 				self.c.close()	# also when the request failed, so the launcher isn't left waiting for its timeout
 
-			sc4mp_request_threads -= 1
-
 		except Exception as e:
 
 			fatal_error(e)
+
+		finally:
+
+			with sc4mp_request_threads_lock:
+				sc4mp_request_threads -= 1
 
 
 	def authenticate(self):
@@ -2838,6 +3407,13 @@ class RequestHandler(BaseRequestHandler):
 					self.user_id = self.authenticate_guest(self.c, self.headers.get('user_id'))
 					return
 				self.error("Incorrect password.")
+
+		# Every request that needs logging in needs a user ID
+		#  -> a missing ID would otherwise become the user "None", shared by everyone who sends none
+		#  -> it would also let anyone download a private server's plugins and regions without one
+		user_id = self.headers.get('user_id')
+		if not isinstance(user_id, str) or not user_id:
+			self.error("Invalid user ID.")
 
 		self.user_id = \
 			self.authenticate_user(self.c, self.get_header('user_id', str))
@@ -3034,6 +3610,17 @@ class RequestHandler(BaseRequestHandler):
 		region = sanitize_directory_name(region)
 		file_sizes = [int(file_size) for file_size in file_sizes]
 
+		# The md5's of the savegames the game loaded, which the pushed ones started from (see `RegionsManager.sync_neighbors`). Older launchers don't send them
+		base_hashcodes = self.headers.get('base_hashcodes')
+
+		# Whether the player's launcher sends them, which newer launchers always do, even when they don't know what the game loaded
+		#  -> Those launchers can be sent their open city when the server changes it (see `RegionsManager.run`), older ones can't
+		#  -> Remembered with the user, since the launcher's version header is the same for both
+		sc4mp_users_database_manager[user_id]["sends_base_hashcodes"] = isinstance(base_hashcodes, list)
+
+		if not isinstance(base_hashcodes, list) or len(base_hashcodes) != len(file_sizes):
+			base_hashcodes = [None] * len(file_sizes)
+
 		# Enforce max file count and file sizes
 		error = None
 		if not file_sizes:
@@ -3164,11 +3751,14 @@ class RequestHandler(BaseRequestHandler):
 			# If one savegame remains, pass it to the regions manager, otherwise report to the client that the save push is invalid
 			if len(savegames) == 1:
 
-				# Get the savegame
+				# Get the savegame, and the md5 of the one it started from (the files are named by their order)
 				savegame = savegames[0]
+				base_hashcode = base_hashcodes[int(os.path.splitext(os.path.basename(savegame.filename))[0])]
+				if not isinstance(base_hashcode, str):
+					base_hashcode = None
 
 				# Send the task to the regions manager
-				sc4mp_regions_manager.tasks.append((save_id, user_id, region, savegame))
+				sc4mp_regions_manager.tasks.append((save_id, user_id, region, savegame, base_hashcode))
 
 				# Wait for the output
 				while save_id not in sc4mp_regions_manager.outputs:
@@ -3611,7 +4201,7 @@ class ServerList(th.Thread):
 		try:
 
 			# Wait until the server starts
-			while not sc4mp_server_running:
+			while not sc4mp_server_running and not sc4mp_server_stopped:
 				time.sleep(SC4MP_DELAY)
 
 			set_thread_name("SLThread", enumerate=False)
@@ -3771,14 +4361,6 @@ class SystemTrayIconManager(th.Thread):
 		Item = pystray.MenuItem
 		Icon = pystray.Icon
 
-		# details = []
-		# for section in sc4mp_config.data.keys():
-		# 	details += [Item(section, None, enabled=False)]
-		# 	for key, value in sc4mp_config.data[section].items():
-		# 		details += [Item(f"{key}: {value}", None, enabled=False)]
-		# 	details += [Item("", None, enabled=False)]
-		# details.pop(-1)
-
 		self.server_name = sc4mp_config['INFO']['server_name']
 
 		address = "localhost"
@@ -3786,8 +4368,6 @@ class SystemTrayIconManager(th.Thread):
 			public_address = get_public_ip_address(timeout=5)
 			if public_address:
 				address = public_address
-
-		port = sc4mp_config["NETWORK"]['port']
 
 		if address == "localhost":
 			connect = Item("Connect", lambda: self.connect("localhost"))
@@ -4049,6 +4629,8 @@ class Logger():
 		self.log = SC4MP_LOG_PATH if sc4mp_server_path == "_SC4MP" else os.path.join(sc4mp_server_path, SC4MP_LOG_PATH)
 		if os.path.exists(self.log):
 			os.remove(self.log)
+		self.lock = th.Lock()
+		self.lines = {}
    
 
 	def write(self, message):
@@ -4095,21 +4677,37 @@ class Logger():
 			# Assemble
 			output = color + timestamp + label + msg_type + message
 
-		# Print
-		try:
-			self.terminal.write(output)
-		except UnicodeEncodeError:
-			# The console can't show some characters (eg. emoji in a chat message on a cp1252 console)
-			encoding = getattr(self.terminal, "encoding", None) or "ascii"
-			self.terminal.write(output.encode(encoding, errors="replace").decode(encoding))
-		with open(self.log, "a", encoding='utf-8') as log:
-			log.write(output)
-			log.close()  
+		# Hold the text until its line ends, so lines from other threads don't run into it (`print()` writes the message and the "\n" separately)
+		thread = th.current_thread()
+		output = self.lines.pop(thread, "") + output
+		if not output.endswith("\n"):
+			self.lines[thread] = output
+			return
+
+		self.print(output)
 
 
 	def flush(self):
 		
+		output = self.lines.pop(th.current_thread(), "")
+		if len(output) > 0:
+			self.print(output)
+
 		self.terminal.flush()
+
+
+	def print(self, output):
+
+		with self.lock:
+			try:
+				self.terminal.write(output)
+			except UnicodeEncodeError:
+				# The console can't show some characters (eg. emoji in a chat message on a cp1252 console)
+				encoding = getattr(self.terminal, "encoding", None) or "ascii"
+				self.terminal.write(output.encode(encoding, errors="replace").decode(encoding))
+			with open(self.log, "a", encoding='utf-8') as log:
+				log.write(output)
+				log.close()  
 
 
 # Main
