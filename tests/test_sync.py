@@ -657,5 +657,24 @@ class BackupOrderTest(unittest.TestCase):
 		self.assertTrue(set(names[-self.manager.KEPT_RECENT_BACKUPS:]) <= remaining)
 
 
+	def test_pruning_spreads_out_the_older_backups(self):
+
+		# Guards against older backups deleted at random, which can delete the city's first one and leave the rest bunched together
+		self.make_backups(["reset.sc4"])
+		with unittest.mock.patch.object(self.sc4mpserver, "sc4mp_config", {"BACKUPS": {"max_savegame_backups": 20}}, create=True):
+			for hour in range(100):	# a push every hour, pruned before its backup is written like on the server
+				self.manager.prune_savegame_backups(str(self.directory))
+				path = self.directory / f"{hour:03}.sc4"
+				path.write_bytes(b"")
+				os.utime(path, (1_000_000 + hour * 3600, 1_000_000 + hour * 3600))
+
+		self.assertTrue((self.directory / "reset.sc4").exists())
+		hours = sorted(int(path.stem) for path in self.directory.iterdir() if path.name != "reset.sc4")
+		self.assertEqual(hours[0], 0)
+		self.assertTrue(set(range(90, 100)) <= set(hours))
+		gaps = [newer - older for older, newer in zip(hours, hours[1:])]
+		self.assertEqual(gaps, sorted(gaps, reverse=True))	# further apart the older they are
+
+
 if __name__ == "__main__":
 	unittest.main()

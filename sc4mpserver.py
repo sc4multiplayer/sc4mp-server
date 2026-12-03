@@ -2671,9 +2671,10 @@ class RegionsManager(th.Thread):
 
 	def prune_savegame_backups(self, backup_directory):
 		"""
-		Deletes random savegame backups in `backup_directory` until there are no more than `max_savegame_backups`.
+		Deletes savegame backups in `backup_directory` until there are no more than `max_savegame_backups`.
 
 		Never `reset.sc4`, or the newest few, since a mayor's next push may have started from one of them (see `sync_neighbors`).
+		The older ones are thinned out so the rest stay spread over the city's history (see `get_backup_to_delete`).
 		"""
 
 		maximum = sc4mp_config["BACKUPS"]["max_savegame_backups"]
@@ -2681,12 +2682,40 @@ class RegionsManager(th.Thread):
 			return
 		kept = min(self.KEPT_RECENT_BACKUPS, max(maximum - 1, 0))	# within the maximum, with room for `reset.sc4`
 		filenames = self.get_backup_filenames(backup_directory)
-		deletable = filenames[:len(filenames) - kept]
-		while deletable and len(os.listdir(backup_directory)) > maximum:
-			delete_filename = random.choice(deletable)
-			deletable.remove(delete_filename)
+		times = [os.path.getmtime(os.path.join(backup_directory, filename)) for filename in filenames]
+		while len(filenames) > kept and len(os.listdir(backup_directory)) > maximum:
+			index = self.get_backup_to_delete(times, len(filenames) - kept)
+			delete_filename = filenames.pop(index)
+			times.pop(index)
 			os.remove(os.path.join(backup_directory, delete_filename))
 			self.md5s.pop(os.path.join(backup_directory, delete_filename), None)
+
+
+	def get_backup_to_delete(self, times, deletable):
+		"""
+		Returns which savegame backup pruning deletes next, out of the oldest `deletable` ones.
+
+		`times` are when each backup was written, oldest first.
+		The backups kept end up spread out logarithmically over the city's history: close together recently, further apart the older they are.
+		So a host rolling a city back finds backups from the last few pushes, and still some from long ago.
+		It never picks the oldest (the start of the city's history) or the newest, unless no other one can be deleted, and then the oldest.
+		"""
+
+		# The backup whose neighbours are closest together, compared with how old it is
+		#  -> Deleting it loses the least of the city's history for its age
+		#  -> So each gap between the backups kept stays about in proportion to its age, and they roughly double in age going back
+		newest_time = times[-1]
+		delete_index = 0
+		smallest_gap = None
+		for index in range(1, min(deletable, len(times) - 1)):
+			age = newest_time - times[index]
+			if age <= 0:
+				continue	# written at the same time as the newest (eg. where files keep their time in whole seconds), so it's kept like the newest
+			gap = (times[index + 1] - times[index - 1]) / age
+			if smallest_gap is None or gap < smallest_gap:
+				smallest_gap = gap
+				delete_index = index
+		return delete_index
 
 
 	def get_backup_filenames(self, backup_directory):
