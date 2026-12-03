@@ -1,6 +1,7 @@
 """Logging in: tokens, passwords and guests."""
 
 import hashlib
+import json
 import unittest
 
 import harness
@@ -129,6 +130,58 @@ class PasswordTest(harness.ServerTestCase):
 			with self.assertRaises(RefusedException) as refusal:
 				s.save()
 		self.assertEqual(str(refusal.exception), "Incorrect password.")
+
+
+class BanTest(harness.ServerTestCase):
+
+	BANNED_USER_ID = harness.hash_user_id("banned-user")
+
+	server_files = {
+		"_Database/users.json": json.dumps({
+			BANNED_USER_ID: {"ban": True},
+		}),
+	}
+
+
+	def test_banned_user(self):
+
+		with self.server.connect("banned-user") as s:
+			with self.assertRaises(RefusedException) as refusal:
+				s.token("banned-user")
+		self.assertEqual(str(refusal.exception), "You are banned from this server.")
+
+		# Not added to the address's users, so it doesn't count towards `max_ip_users`
+		def address_users():
+			return self.server.json("_Database", "clients.json").get(harness.HOST, {}).get("users")
+
+		with self.server.connect("other-user") as s:
+			s.token("other-user")
+		self.assertEqual(harness.wait_for(address_users), [harness.hash_user_id("other-user")])
+
+
+class BannedAddressTest(harness.ServerTestCase):
+
+	server_files = {
+		"_Database/clients.json": json.dumps({
+			harness.HOST: {"users": [], "ban": True},
+		}),
+	}
+
+
+	def test_banned_address(self):
+
+		with self.server.connect("banned-address-user") as s:
+			with self.assertRaises(RefusedException) as refusal:
+				s.token("banned-address-user")
+		self.assertEqual(str(refusal.exception), "You are banned from this server.")
+
+		# No user entry is made, and the user isn't added to the address
+		def saved():
+			return self.server.json("_Database", "clients.json").get(harness.HOST, {}).get("last_contact")
+
+		self.assertTrue(harness.wait_for(saved))
+		self.assertEqual(self.server.json("_Database", "clients.json")[harness.HOST]["users"], [])
+		self.assertNotIn(harness.hash_user_id("banned-address-user"), self.server.json("_Database", "users.json"))
 
 
 if __name__ == "__main__":
