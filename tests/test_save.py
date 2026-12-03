@@ -114,7 +114,9 @@ class BrokenDatabaseTest(harness.ServerTestCase):
 
 
 	def test_push_refused_when_region_database_is_broken(self):
-		"""A region database that can't be read refuses pushes, instead of being replaced by one with only the pushed city."""
+		"""
+		A region database that can't be read refuses pushes, instead of being replaced by one with only the pushed city.
+		"""
 
 		path = self.temporary_directory() / "city.sc4"
 		savegame = harness.make_savegame(self.server.savegame_path(0, 0), path, date=1)
@@ -130,7 +132,9 @@ class DateSubfileHashesTest(harness.ServerTestCase):
 
 
 	def test_only_recent_hashes_are_kept(self):
-		"""A tile keeps the date subfile hashes of its recent saves, not one for every save it ever had, so `region.json` doesn't grow with every autosave."""
+		"""
+		A tile keeps the date subfile hashes of its recent saves, not one for every save it ever had, so `region.json` doesn't grow with every autosave.
+		"""
 
 		import sc4mpserver
 		from core.dbpf import SC4Savegame

@@ -1,4 +1,5 @@
-"""Syncing neighbours: when a city is pushed, the server gives its neighbours' savegames their deals with it and their end of its
+"""
+Syncing neighbours: when a city is pushed, the server gives its neighbours' savegames their deals with it and their end of its
 connections, like SC4 does when it saves a city (see `RegionsManager.sync_neighbors`).
 
 The cities of the default region are 4 tiles wide, so deals here use tiles that aren't the cities' top left ones, as the game's do.
@@ -31,7 +32,9 @@ CITY_CELLS = 256	# a city 4 tiles wide is 256 cells wide
 
 
 def read_region_view(path):
-	"""The region view of a savegame (see `SC4Savegame.get_SC4ReadRegionalCity`)."""
+	"""
+	The region view of a savegame (see `SC4Savegame.get_SC4ReadRegionalCity`).
+	"""
 
 	with contextlib.redirect_stdout(io.StringIO()):
 		with SC4Savegame(str(path), error_callback=None) as savegame:
@@ -39,20 +42,26 @@ def read_region_view(path):
 
 
 def deal_record(deal_type, other_tile, city_tile, amount=1000, price=151):
-	"""A deal as SC4 saves it in a region view, from the side of the city at `city_tile`."""
+	"""
+	A deal as SC4 saves it in a region view, from the side of the city at `city_tile`.
+	"""
 
 	return struct.pack("<HIiiiiqiiiiiiIII", 5, deal_type, other_tile[0], other_tile[1], amount, amount, price, 2, city_tile[0], city_tile[1], 1000, 0, amount, 2451590, 2451589, 2451954) + struct.pack("<HI", 2, 0) + struct.pack("<I", 2451590)
 
 
 def connection_record(connection_type, x, z):
-	"""A connection as SC4 saves it in a region view, with no properties."""
+	"""
+	A connection as SC4 saves it in a region view, with no properties.
+	"""
 
 	return struct.pack("<HLlliiB", 1, connection_type, x, z, 0, 0, 0) + struct.pack("<HL", 2, 0)
 
 
 def replace_lists(path, connections=None, pending=None, deals=None):
-	"""Returns the region view data of the savegame at `path` with its connections (as `(type, x, z)`), pending connection changes
-	(as `(type, x, z, added)`) and deals (as records, all in SC4's second list, as it saves them) replaced. `None` keeps a list."""
+	"""
+	Returns the region view data of the savegame at `path` with its connections (as `(type, x, z)`), pending connection changes
+	(as `(type, x, z, added)`) and deals (as records, all in SC4's second list, as it saves them) replaced. `None` keeps a list.
+	"""
 
 	with contextlib.redirect_stdout(io.StringIO()):
 		with SC4Savegame(str(path), error_callback=None) as savegame:
@@ -83,13 +92,17 @@ def replace_lists(path, connections=None, pending=None, deals=None):
 
 
 class SyncTestCase(harness.ServerTestCase):
-	"""What the tests of syncing neighbours use."""
+	"""
+	What the tests of syncing neighbours use.
+	"""
 
 	server_config = {"RULES": {"claim_duration": 0}}	# so a test can take over another mayor's city right away
 
 
 	def city(self, tile, date, connections=None, pending=None, deals=None, mayor=None):
-		"""A savegame of the city at `tile`, made from the server's savegame of it, with its lists replaced (see `edit_lists`)."""
+		"""
+		A savegame of the city at `tile`, made from the server's savegame of it, with its lists replaced (see `edit_lists`).
+		"""
 
 		path = self.temporary_directory() / "city.sc4"
 		harness.make_savegame(self.server.savegame_path(*tile), path, date=date, mayor=mayor)
@@ -98,13 +111,17 @@ class SyncTestCase(harness.ServerTestCase):
 
 
 	def view(self, tile):
-		"""The region view of the server's savegame of the city at `tile`."""
+		"""
+		The region view of the server's savegame of the city at `tile`.
+		"""
 
 		return read_region_view(self.server.savegame_path(*tile))
 
 
 	def deals_between(self, tile, other_tile):
-		"""The types of the deals in the server's savegame of the city at `tile` with the city at `other_tile`, from its side."""
+		"""
+		The types of the deals in the server's savegame of the city at `tile` with the city at `other_tile`, from its side.
+		"""
 
 		deals = set()
 		view = self.view(tile)
@@ -130,13 +147,17 @@ class SyncTestCase(harness.ServerTestCase):
 
 
 	def claim(self, user, tile):
-		"""Claims the city at `tile` for `user`, without connections or deals."""
+		"""
+		Claims the city at `tile` for `user`, without connections or deals.
+		"""
 
 		self.assertEqual(self.server.push(user, [self.city(tile, 1, connections=[], pending=[], deals=[])]), "ok")
 
 
 class SyncTest(SyncTestCase):
-	"""Each test uses its own pair of cities side by side, so they don't affect each other."""
+	"""
+	Each test uses its own pair of cities side by side, so they don't affect each other.
+	"""
 
 
 	def test_new_connection_reaches_neighbour(self):
@@ -167,8 +188,10 @@ class SyncTest(SyncTestCase):
 
 
 	def test_cancel_wins_over_neighbours_older_deal(self):
-		"""Alpha cancels its deal while Bravo, which still has it, saves first with a new deal: the server writes Bravo's deals
-		into Alpha's savegame, but Alpha's push started from before that, and Alpha changed the deals, so the cancel is synced."""
+		"""
+		Alpha cancels its deal while Bravo, which still has it, saves first with a new deal: the server writes Bravo's deals
+		into Alpha's savegame, but Alpha's push started from before that, and Alpha changed the deals, so the cancel is synced.
+		"""
 
 		alpha, bravo = (0, 8), (4, 8)
 		alpha_tile, bravo_tile = (3, 9), (4, 9)	# the tiles at each end of the connection, not the cities' top left ones
@@ -195,8 +218,10 @@ class SyncTest(SyncTestCase):
 
 
 	def test_neighbours_new_deal_kept_when_mayor_didnt_see_it(self):
-		"""Bravo makes a deal with Alpha while Alpha is open: Alpha's next push, from before that, has no deal with Bravo, but its
-		mayor didn't cancel it, so the server keeps it."""
+		"""
+		Bravo makes a deal with Alpha while Alpha is open: Alpha's next push, from before that, has no deal with Bravo, but its
+		mayor didn't cancel it, so the server keeps it.
+		"""
 
 		alpha, bravo = (0, 12), (4, 12)
 		alpha_tile, bravo_tile = (3, 13), (4, 13)
@@ -215,7 +240,9 @@ class SyncTest(SyncTestCase):
 
 
 	def test_older_launcher(self):
-		"""A launcher that doesn't send what the game loaded (0.9.x): pushes still go through, and the neighbour still gets the deals."""
+		"""
+		A launcher that doesn't send what the game loaded (0.9.x): pushes still go through, and the neighbour still gets the deals.
+		"""
 
 		alpha, bravo = (0, 16), (4, 16)
 		alpha_tile, bravo_tile = (3, 17), (4, 17)
@@ -230,9 +257,11 @@ class SyncTest(SyncTestCase):
 
 
 	def test_rapid_saves_and_deal_changes(self):
-		"""Both mayors save over and over, making and cancelling deals, sometimes from an older savegame than the server's (they
+		"""
+		Both mayors save over and over, making and cancelling deals, sometimes from an older savegame than the server's (they
 		had the city open while the other saved). The two savegames must always agree on their deals, every push must go
-		through, and a mayor who changes the deals from the server's savegame must get them."""
+		through, and a mayor who changes the deals from the server's savegame must get them.
+		"""
 
 		alpha, bravo = (0, 20), (4, 20)
 		alpha_tile, bravo_tile = (3, 21), (4, 21)
@@ -275,8 +304,10 @@ class SyncTest(SyncTestCase):
 
 
 	def test_unchanged_deal_doesnt_rewrite_neighbour(self):
-		"""The two cities' records of the same deal differ (one buys, the other sells, and the tiles are swapped), so a push with a
-		deal the neighbour already has mustn't rewrite the neighbour's savegame."""
+		"""
+		The two cities' records of the same deal differ (one buys, the other sells, and the tiles are swapped), so a push with a
+		deal the neighbour already has mustn't rewrite the neighbour's savegame.
+		"""
 
 		alpha, bravo = (8, 4), (12, 4)
 		alpha_tile, bravo_tile = (11, 5), (12, 5)
@@ -299,8 +330,10 @@ class SyncTest(SyncTestCase):
 
 
 	def test_kept_city_sent_to_newer_launchers_only(self):
-		"""When the server keeps something in a pushed city, the mayor's launcher is sent the city so it downloads it, but not an older
-		launcher's (no base md5), which would replace the city's savegame while the game has it open."""
+		"""
+		When the server keeps something in a pushed city, the mayor's launcher is sent the city so it downloads it, but not an older
+		launcher's (no base md5), which would replace the city's savegame while the game has it open.
+		"""
 
 		alpha, bravo = (8, 8), (12, 8)
 		alpha_tile, bravo_tile = (11, 9), (12, 9)
@@ -332,7 +365,9 @@ class SyncTest(SyncTestCase):
 
 
 	def test_reclaimed_tile_doesnt_keep_previous_citys_deals(self):
-		"""A mayor who takes over a tile pushes their own city, so the deals the server made with the previous city aren't kept in it."""
+		"""
+		A mayor who takes over a tile pushes their own city, so the deals the server made with the previous city aren't kept in it.
+		"""
 
 		alpha, bravo = (8, 12), (12, 12)
 		alpha_tile, bravo_tile = (11, 13), (12, 13)
@@ -351,8 +386,10 @@ class SyncTest(SyncTestCase):
 
 
 	def test_removed_connection_not_brought_back_by_older_launcher(self):
-		"""Bravo loads its savegame with a connection waiting for it (SC4 builds it), its mayor removes it and saves from an older
-		launcher, which doesn't send what the game loaded: the server mustn't make the connection wait for Bravo again."""
+		"""
+		Bravo loads its savegame with a connection waiting for it (SC4 builds it), its mayor removes it and saves from an older
+		launcher, which doesn't send what the game loaded: the server mustn't make the connection wait for Bravo again.
+		"""
 
 		alpha, bravo = (8, 16), (12, 16)
 		self.claim("sync-bravo-11", bravo)
@@ -364,8 +401,10 @@ class SyncTest(SyncTestCase):
 
 
 	def test_push_found_after_something_was_kept(self):
-		"""The server keeps a deal in Alpha's push, and Alpha's mayor goes on playing from the savegame they pushed: their next push
-		started from it, so it's found, and the power line they removed since is removed from Bravo too."""
+		"""
+		The server keeps a deal in Alpha's push, and Alpha's mayor goes on playing from the savegame they pushed: their next push
+		started from it, so it's found, and the power line they removed since is removed from Bravo too.
+		"""
 
 		alpha, bravo = (16, 0), (20, 0)
 		alpha_tile, bravo_tile = (19, 1), (20, 1)
@@ -389,8 +428,10 @@ class SyncTest(SyncTestCase):
 
 
 	def test_absurd_deals_not_synced(self):
-		"""A deal with an amount or price no real city has, or that isn't the size of a real one (a broken or malicious savegame), isn't
-		copied into the neighbour's savegame."""
+		"""
+		A deal with an amount or price no real city has, or that isn't the size of a real one (a broken or malicious savegame), isn't
+		copied into the neighbour's savegame.
+		"""
 
 		alpha, bravo = (16, 4), (20, 4)
 		alpha_tile, bravo_tile = (19, 5), (20, 5)
@@ -413,7 +454,9 @@ class SyncTest(SyncTestCase):
 
 
 	def test_connections_synced_at_once_are_capped(self):
-		"""No more than a whole border's worth of connection changes reach a neighbour from one push."""
+		"""
+		No more than a whole border's worth of connection changes reach a neighbour from one push.
+		"""
 
 		alpha, bravo = (16, 8), (20, 8)
 		self.claim("sync-bravo-14", bravo)
@@ -423,7 +466,9 @@ class SyncTest(SyncTestCase):
 
 
 	def test_connection_change_replaces_waiting_one(self):
-		"""A connection made and removed again before the neighbour is loaded leaves one change waiting for it, not one for each push."""
+		"""
+		A connection made and removed again before the neighbour is loaded leaves one change waiting for it, not one for each push.
+		"""
 
 		alpha, bravo = (16, 12), (20, 12)
 		self.claim("sync-bravo-15", bravo)
@@ -435,8 +480,10 @@ class SyncTest(SyncTestCase):
 
 
 	def test_broken_push_changes_nothing(self):
-		"""A push the server can't store (here without a budget subfile) is refused before anything is changed: its neighbour
-		doesn't get its new connection, and the city keeps its savegame."""
+		"""
+		A push the server can't store (here without a budget subfile) is refused before anything is changed: its neighbour
+		doesn't get its new connection, and the city keeps its savegame.
+		"""
 
 		alpha, bravo = (8, 20), (12, 20)
 		self.claim("sync-bravo-16", bravo)
@@ -457,8 +504,10 @@ class SyncTest(SyncTestCase):
 
 
 	def test_push_found_after_many_neighbour_syncs(self):
-		"""Every push of Bravo that changes Alpha adds a backup of Alpha. The savegame Alpha's mayor loaded is still found after
-		more than ten of them, so the power line they removed since is removed from Bravo too."""
+		"""
+		Every push of Bravo that changes Alpha adds a backup of Alpha. The savegame Alpha's mayor loaded is still found after
+		more than ten of them, so the power line they removed since is removed from Bravo too.
+		"""
 
 		alpha, bravo = (16, 16), (20, 16)
 		self.claim("sync-bravo-17", bravo)
@@ -481,8 +530,10 @@ class SyncTest(SyncTestCase):
 
 
 	def test_neighbour_sent_to_newer_launchers_only(self):
-		"""When the server changes a neighbour, its mayor's launcher is sent the city only if it's a newer one. An older launcher
-		(it pushes without base md5s) would replace the savegame while the game may have it open."""
+		"""
+		When the server changes a neighbour, its mayor's launcher is sent the city only if it's a newer one. An older launcher
+		(it pushes without base md5s) would replace the savegame while the game may have it open.
+		"""
 
 		alpha, bravo = (16, 20), (20, 20)
 		self.claim("sync-bravo-18", bravo)	# from an older launcher
@@ -504,7 +555,9 @@ class SyncTest(SyncTestCase):
 
 
 	def test_backups_in_the_same_second(self):
-		"""A city's savegame can be backed up several times in a second (eg. a neighbour's push syncs it right before its own push), and every backup is kept."""
+		"""
+		A city's savegame can be backed up several times in a second (eg. a neighbour's push syncs it right before its own push), and every backup is kept.
+		"""
 
 		alpha, bravo = (8, 0), (12, 0)
 		self.claim("sync-bravo-7", bravo)
@@ -518,12 +571,16 @@ class SyncTest(SyncTestCase):
 
 
 class MoreSyncTest(SyncTestCase):
-	"""Like `SyncTest`, with a server of its own, since every pair of cities of the default region is used there."""
+	"""
+	Like `SyncTest`, with a server of its own, since every pair of cities of the default region is used there.
+	"""
 
 
 	def test_kept_change_replaces_waiting_one(self):
-		"""A connection change the server keeps in a push replaces the one still waiting in the push for the same connection, so
-		the city doesn't get both."""
+		"""
+		A connection change the server keeps in a push replaces the one still waiting in the push for the same connection, so
+		the city doesn't get both.
+		"""
 
 		alpha, bravo = (0, 0), (4, 0)
 		self.claim("merge-alpha-1", alpha)
@@ -540,8 +597,10 @@ class MoreSyncTest(SyncTestCase):
 
 
 class BackupOrderTest(unittest.TestCase):
-	"""The order of a city's savegame backups, which pruning and finding the savegame a push started from rely on. Tested on
-	the server's code directly, since a real server makes backups only as fast as the clock goes."""
+	"""
+	The order of a city's savegame backups, which pruning and finding the savegame a push started from rely on. Tested on
+	the server's code directly, since a real server makes backups only as fast as the clock goes.
+	"""
 
 
 	def setUp(self):
@@ -554,7 +613,9 @@ class BackupOrderTest(unittest.TestCase):
 
 
 	def make_backups(self, names):
-		"""Makes empty backups written one second apart, in the order given."""
+		"""
+		Makes empty backups written one second apart, in the order given.
+		"""
 
 		for number, name in enumerate(names):
 			path = self.directory / name

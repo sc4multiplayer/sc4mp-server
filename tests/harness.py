@@ -299,7 +299,9 @@ class ServerProcess:
 
 
 	def push(self, user_id, savegame_paths, region=DEFAULT_REGION, password=None, base_hashcodes=None):
-		"""Pushes savegames like the launcher does when the player saves, and returns the server's result ("ok" or why it refused). `base_hashcodes` are the md5s of the savegames the game had loaded, which newer launchers send; without them, the push is like an older launcher's."""
+		"""
+		Pushes savegames like the launcher does when the player saves, and returns the server's result ("ok" or why it refused). `base_hashcodes` are the md5s of the savegames the game had loaded, which newer launchers send; without them, the push is like an older launcher's.
+		"""
 
 		sizes = [os.path.getsize(path) for path in savegame_paths]
 		with self.connect(user_id, password) as s:
@@ -426,11 +428,13 @@ class ServerTestCase(unittest.TestCase):
 
 
 def make_savegame(template, destination, x=None, y=None, mode=1, city=None, mayor=None, date=1, edit=None):
-	"""Writes a small savegame like `template` (any savegame), with the values the server and the launcher read from it changed.
+	"""
+	Writes a small savegame like `template` (any savegame), with the values the server and the launcher read from it changed.
 
 	`mode` is 1 for a city the player established and 0 for an empty tile. `date` is any number: a different one changes the simulation date subfile, as the game does when the player saves after playing on. `None` keeps a value as it is in `template`. `edit`, if given, changes the region view subfile further: it's called with its data, and returns the new data.
 
 	Only the three subfiles the server and the launcher read are written (uncompressed), so the file is a few KB and isn't a savegame the game could open.
+
 	"""
 
 	# Reading a savegame prints a line, which would clutter the tests' output

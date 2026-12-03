@@ -2551,10 +2551,12 @@ class RegionsManager(th.Thread):
 
 
 	def load_json(self, filename):
-		"""Returns the region database in `filename`, or an empty one if there's no file yet.
+		"""
+		Returns the region database in `filename`, or an empty one if there's no file yet.
 
 		A file that can't be read raises an error, so the push is refused.
-		Otherwise the push would be stored in an empty database, which would then replace the file and lose every other city."""
+		Otherwise the push would be stored in an empty database, which would then replace the file and lose every other city.
+		"""
 
 		try:
 			with open(filename, 'r') as file:
@@ -2582,11 +2584,13 @@ class RegionsManager(th.Thread):
 
 
 	def replace_file(self, source, destination):
-		"""Moves `source` over `destination` in one step, trying again for a moment if it fails with a permission error.
+		"""
+		Moves `source` over `destination` in one step, trying again for a moment if it fails with a permission error.
 
 		On Windows, a file can't be replaced while another process or thread has it open (eg. while it's being copied for a download).
 		That's only for a moment, so it's tried again.
-		If it still fails, the error is raised, and the destination is left as it was."""
+		If it still fails, the error is raised, and the destination is left as it was.
+		"""
 
 		for attempt in range(self.REPLACE_ATTEMPTS):
 			try:
@@ -2599,10 +2603,12 @@ class RegionsManager(th.Thread):
 
 
 	def store_file(self, source, destination):
-		"""Copies `source` to `destination`, replacing it.
+		"""
+		Copies `source` to `destination`, replacing it.
 
 		The copy is written next to the destination first, then put in its place in one step.
-		So a crash or error can't leave the destination missing or only partly written."""
+		So a crash or error can't leave the destination missing or only partly written.
+		"""
 
 		temp_filename = f"{destination}.tmp"
 		try:
@@ -2645,11 +2651,13 @@ class RegionsManager(th.Thread):
 
 
 	def get_md5(self, path):
-		"""Returns the md5 of a savegame.
+		"""
+		Returns the md5 of a savegame.
 
 		It's remembered with the file's size and modified time, and worked out again only if one of them changed.
 		Only for backups: they never change once written, and reading whole savegames on every push would make the other pushes wait.
-		Not for the cities' savegames, which can be replaced by one of the same size within the modified time's precision."""
+		Not for the cities' savegames, which can be replaced by one of the same size within the modified time's precision.
+		"""
 
 		stat = os.stat(path)
 		remembered = self.md5s.get(path)
@@ -2661,9 +2669,11 @@ class RegionsManager(th.Thread):
 
 
 	def prune_savegame_backups(self, backup_directory):
-		"""Deletes random savegame backups in `backup_directory` until there are no more than `max_savegame_backups`.
+		"""
+		Deletes random savegame backups in `backup_directory` until there are no more than `max_savegame_backups`.
 
-		Never `reset.sc4`, or the newest few, since a mayor's next push may have started from one of them (see `sync_neighbors`)."""
+		Never `reset.sc4`, or the newest few, since a mayor's next push may have started from one of them (see `sync_neighbors`).
+		"""
 
 		maximum = sc4mp_config["BACKUPS"]["max_savegame_backups"]
 		if maximum is None:
@@ -2679,21 +2689,25 @@ class RegionsManager(th.Thread):
 
 
 	def get_backup_filenames(self, backup_directory):
-		"""Returns the names of the savegame backups in `backup_directory`, oldest first, without `reset.sc4`.
+		"""
+		Returns the names of the savegame backups in `backup_directory`, oldest first, without `reset.sc4`.
 
 		They're sorted by when they were written, not by name.
 		The names are in local time, so they go back an hour when the clocks change.
-		Backups written within the same moment are sorted by name, which numbers them in order (see `get_backup_filename`)."""
+		Backups written within the same moment are sorted by name, which numbers them in order (see `get_backup_filename`).
+		"""
 
 		filenames = [filename for filename in os.listdir(backup_directory) if filename != "reset.sc4"]
 		return sorted(filenames, key=lambda filename: (os.path.getmtime(os.path.join(backup_directory, filename)), filename))
 
 
 	def get_backup_filename(self, backup_directory):
-		"""Returns the path for a new savegame backup in `backup_directory`, named by the time it's made.
+		"""
+		Returns the path for a new savegame backup in `backup_directory`, named by the time it's made.
 
 		A number is added if a backup was already made in that second (eg. a city pushed right after a neighbour's push synced it).
-		So it doesn't replace that one."""
+		So it doesn't replace that one.
+		"""
 
 		name = datetime.now().strftime("%Y%m%d%H%M%S")
 		filename = os.path.join(backup_directory, f"{name}.sc4")
@@ -2705,7 +2719,8 @@ class RegionsManager(th.Thread):
 
 
 	def sync_neighbors(self, save_id, user_id, region, data, coords, savegame, base_hashcode):
-		"""Makes the changes SC4 would make to the neighbours' savegames when it saves this city.
+		"""
+		Makes the changes SC4 would make to the neighbours' savegames when it saves this city.
 
 		When SC4 saves a city, it also rewrites the neighbours' savegames.
 		It gives them their deals with the saved city (eg. buying its power).
@@ -2739,7 +2754,8 @@ class RegionsManager(th.Thread):
 		- The coordinates of the neighbours whose savegames were replaced.
 		- The city's new `synced_deals`, which the caller stores with the city, since they're only true once it's stored.
 		The neighbours are changed one by one, and one that can't be changed is skipped.
-		Nothing that can fail runs after a neighbour was replaced, so the caller always learns which neighbours were."""
+		Nothing that can fail runs after a neighbour was replaced, so the caller always learns which neighbours were.
+		"""
 
 		entry = data[coords]
 
@@ -2766,9 +2782,11 @@ class RegionsManager(th.Thread):
 				city_tiles[(tile_x, tile_y)] = coords
 
 		def get_deal_coords(deal):
-			"""The coordinates of the other city of one of this city's deals.
+			"""
+			The coordinates of the other city of one of this city's deals.
 
-			`None` if it isn't a deal of a known type between this city and another."""
+			`None` if it isn't a deal of a known type between this city and another.
+			"""
 			if struct.unpack_from("<I", deal, 2)[0] not in range(0x4773ffe0, 0x4773ffe6):
 				return None
 			deal_cities = [city_tiles.get(deal_tile) for deal_tile in SC4Savegame.get_neighbor_deal_tiles(deal)]
@@ -2780,16 +2798,20 @@ class RegionsManager(th.Thread):
 			return None
 
 		def get_deals(deals, neighbor_coords):
-			"""This city's deals with a neighbour."""
+			"""
+			This city's deals with a neighbour.
+			"""
 			return [deal for deal in deals[0] + deals[1] if get_deal_coords(deal) == neighbor_coords]
 
 		def is_valid_deal(deal):
-			"""Whether a deal of this city can be copied into a neighbour's savegame: it looks exactly like a real city's deal.
+			"""
+			Whether a deal of this city can be copied into a neighbour's savegame: it looks exactly like a real city's deal.
 
 			The pushed savegame comes from a player, so a broken or malicious one mustn't give the neighbour a deal that costs or pays
 			an absurd amount, or that carries other data in its properties.
 			Real deals are 76 bytes, with no properties: the count of properties (after their list's version, at 66) is 0.
-			Their amounts (at 14, 18 and 50) and their price (at 22) must be ones a real city's deal can have."""
+			Their amounts (at 14, 18 and 50) and their price (at 22) must be ones a real city's deal can have.
+			"""
 			if len(deal) != self.DEAL_SIZE or struct.unpack_from("<I", deal, 68)[0] != 0:
 				return False
 			for offset in (14, 18, 50):
@@ -2800,10 +2822,12 @@ class RegionsManager(th.Thread):
 			return 0 <= price <= self.MAX_DEAL_PRICE
 
 		def get_deal_meanings(deals):
-			"""What deals are, as `(type, seller's tile, buyer's tile)`, with the buying type (eg. buying power) for both sides.
+			"""
+			What deals are, as `(type, seller's tile, buyer's tile)`, with the buying type (eg. buying power) for both sides.
 
 			The two cities' records of the same deal differ: one buys what the other sells, and the two tiles are swapped.
-			So deals are compared by this, not by their bytes."""
+			So deals are compared by this, not by their bytes.
+			"""
 			meanings = set()
 			for deal in deals:
 				deal_type = struct.unpack_from("<I", deal, 2)[0]
@@ -2815,12 +2839,14 @@ class RegionsManager(th.Thread):
 			return meanings
 
 		def get_neighbor_cell(connection, neighbor_x, neighbor_y, neighbor_size):
-			"""The cell of the neighbour's end of one of this city's connections, in the neighbour's cells.
+			"""
+			The cell of the neighbour's end of one of this city's connections, in the neighbour's cells.
 
 			`None` if the connection doesn't go to that neighbour.
 			A connection's `x` and `z` are the cell just outside the city's edge, which is just inside the neighbour's edge.
 			The neighbour's end is recorded the same way: the cell just outside the neighbour's edge.
-			That's the cell just inside this city's edge, counted from the neighbour's corner."""
+			That's the cell just inside this city's edge, counted from the neighbour's corner.
+			"""
 			_, x, z = connection
 			inner_x = min(max(x, 0), size * 64 - 1)
 			inner_z = min(max(z, 0), size * 64 - 1)
@@ -2868,7 +2894,9 @@ class RegionsManager(th.Thread):
 						break
 
 		def get_waiting_connections(view):
-			"""The connections a city has, or is about to get when it's next loaded."""
+			"""
+			The connections a city has, or is about to get when it's next loaded.
+			"""
 			waiting = set(view["neighborConnections"])
 			for change in view["pendingConnections"]:
 				connection_type, x, z, added = struct.unpack("<IiiB", change)

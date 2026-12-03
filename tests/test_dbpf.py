@@ -1,5 +1,7 @@
-"""The DBPF reader and writer in core/dbpf.py, on real savegames from the server's default regions: reading the region view, and the
-copies the server writes of a neighbour's savegame with its deals or connections changed. No server is started."""
+"""
+The DBPF reader and writer in core/dbpf.py, on real savegames from the server's default regions: reading the region view, and the
+copies the server writes of a neighbour's savegame with its deals or connections changed. No server is started.
+"""
 
 import contextlib
 import io
@@ -17,14 +19,18 @@ from core.dbpf import DBPF, SC4Savegame
 
 
 def open_savegame(path):
-	"""Opens a savegame without the line reading one prints."""
+	"""
+	Opens a savegame without the line reading one prints.
+	"""
 
 	with contextlib.redirect_stdout(io.StringIO()):
 		return SC4Savegame(str(path), error_callback=None)
 
 
 def read_subfiles(path):
-	"""Returns the stored bytes of every subfile of the savegame at `path`, by its IDs."""
+	"""
+	Returns the stored bytes of every subfile of the savegame at `path`, by its IDs.
+	"""
 
 	with open_savegame(path) as savegame:
 		subfiles = {}
@@ -51,7 +57,9 @@ class DBPFTest(unittest.TestCase):
 
 
 	def decompress(self, compressed):
-		"""Decompresses `compressed` (the data of a compressed subfile, without its header) with the reader of a real savegame."""
+		"""
+		Decompresses `compressed` (the data of a compressed subfile, without its header) with the reader of a real savegame.
+		"""
 
 		with open_savegame(self.savegames[0]) as savegame:
 			real_file = savegame.file
@@ -63,7 +71,9 @@ class DBPFTest(unittest.TestCase):
 
 
 	def copy(self, savegame):
-		"""Returns a copy of `savegame` that the test can change."""
+		"""
+		Returns a copy of `savegame` that the test can change.
+		"""
 
 		path = Path(tempfile.mkdtemp(prefix="sc4mp-test-", dir=self.directory)) / savegame.name
 		shutil.copy(savegame, path)
@@ -89,7 +99,9 @@ class DBPFTest(unittest.TestCase):
 
 
 	def test_compressed_data_reads_back(self):
-		"""What `compress` writes is read back as it was, for lengths around the 4-byte and 112-byte steps it writes in."""
+		"""
+		What `compress` writes is read back as it was, for lengths around the 4-byte and 112-byte steps it writes in.
+		"""
 
 		rng = random.Random(1)
 		for length in list(range(0, 10)) + [111, 112, 113, 115, 116, 500]:
@@ -105,7 +117,9 @@ class DBPFTest(unittest.TestCase):
 
 
 	def test_only_the_written_subfile_changes(self):
-		"""A copy written with the region view replaced keeps every other subfile's bytes, so the city is the same apart from that."""
+		"""
+		A copy written with the region view replaced keeps every other subfile's bytes, so the city is the same apart from that.
+		"""
 
 		source = self.savegames[0]
 		before = read_subfiles(source)
@@ -129,7 +143,9 @@ class DBPFTest(unittest.TestCase):
 
 
 	def test_writing_again_replaces_what_was_written(self):
-		"""Writing a copy of a copy replaces the subfile written the first time, instead of adding another one each time a neighbour saves."""
+		"""
+		Writing a copy of a copy replaces the subfile written the first time, instead of adding another one each time a neighbour saves.
+		"""
 
 		first = self.copy(self.savegames[1])
 		with open_savegame(self.savegames[1]) as savegame:
@@ -146,7 +162,9 @@ class DBPFTest(unittest.TestCase):
 
 
 	def test_deals_and_connections_are_written(self):
-		"""A deal and a pending connection added to the region view are read back from the copy, and nothing else in it changes."""
+		"""
+		A deal and a pending connection added to the region view are read back from the copy, and nothing else in it changes.
+		"""
 
 		source = self.savegames[2]
 		destination = self.copy(source)
@@ -180,7 +198,9 @@ class DBPFTest(unittest.TestCase):
 
 
 	def test_broken_file_is_closed(self):
-		"""A file whose header or index can't be read is closed, since an open file can't be replaced on Windows (eg. by SC4)."""
+		"""
+		A file whose header or index can't be read is closed, since an open file can't be replaced on Windows (eg. by SC4).
+		"""
 
 		opened = []
 		def record_open(*args, **kwargs):
@@ -196,7 +216,9 @@ class DBPFTest(unittest.TestCase):
 
 
 	def test_huge_decompressed_data_is_refused(self):
-		"""Data that would decompress to more than `MAX_DECOMPRESSED_SIZE` (a few bytes repeated over and over) is refused instead of filling the memory."""
+		"""
+		Data that would decompress to more than `MAX_DECOMPRESSED_SIZE` (a few bytes repeated over and over) is refused instead of filling the memory.
+		"""
 
 		# Four plain bytes, then long copies of the last bytes, each adding 1,028 bytes for 4 bytes of compressed data
 		compressed = bytes([0xE0]) + b"abcd" + bytes([0xCC, 0x00, 0x00, 0xFF]) * 5000
