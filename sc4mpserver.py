@@ -64,7 +64,7 @@ SC4MP_ICON = os.path.join(SC4MP_RESOURCES_PATH, "icon.ico")
 SC4MP_HOST = None
 SC4MP_PORT = None
 
-SC4MP_BUFFER_SIZE = 4096
+SC4MP_BUFFER_SIZE = 262144	# bytes read or received at a time, since 4 KB reads took most of the server's CPU during downloads
 
 SC4MP_DELAY = .1
 SC4MP_FILESTREAM_TIMEOUT = 60	# seconds a launcher sending or receiving files can pause for (eg. while it writes a file), however low `connection_timeout` is
