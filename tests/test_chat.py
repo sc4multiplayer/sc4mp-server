@@ -63,5 +63,35 @@ class ChatTest(harness.ServerTestCase):
 		listener.wait_for("chat", message="my ****** ate the llama's lunch")
 
 
+class DefaultMotdTest(harness.ServerTestCase):
+
+
+	def test_default_motd(self):
+
+		# Servers that haven't set a message of the day welcome players like the launcher's game monitor does
+		listener = self.server.subscribe("default-motd-listener")
+		self.addCleanup(listener.close)
+
+		self.assertEqual(listener.wait_for("welcome")["motd"], "Welcome, start a city and save to claim a tile.")
+
+
+class NoMotdTest(harness.ServerTestCase):
+
+	# Written as `chat_motd = ` in `serverconfig.ini`, eg. by servers that ran the v0.9 preview
+	server_config = {
+		"CHAT": {
+			"chat_motd": "",
+		},
+	}
+
+
+	def test_no_motd(self):
+
+		listener = self.server.subscribe("no-motd-listener")
+		self.addCleanup(listener.close)
+
+		self.assertNotIn("motd", listener.wait_for("welcome"))
+
+
 if __name__ == "__main__":
 	unittest.main()

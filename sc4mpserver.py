@@ -117,7 +117,7 @@ SC4MP_CONFIG_DEFAULTS = [
 		("chat_enabled", True),
 		("chat_history", 1000),		# recent chat messages sent to players when they join
 		("chat_filter", True),		# hide the words in `chat_filter.txt`
-		("chat_motd", ""),		# message of the day, shown in chat to players when they join
+		("chat_motd", "Welcome, start a city and save to claim a tile."),		# message of the day, shown in chat to players when they join
 		("chat_motd_interval", 0),	# minutes between showing the message of the day again to everyone online (0 to only show it when players join)
 		("guest_chat", True),		# let players who join without the password chat
 	]),
