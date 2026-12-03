@@ -46,7 +46,7 @@ from core.util import *
 
 # Globals
 
-SC4MP_VERSION = "0.9.2"
+SC4MP_VERSION = "0.9.4"
 
 SC4MP_SERVERS = get_server_list()
 
@@ -1078,7 +1078,7 @@ class Server(th.Thread):
 				sc4mp_system_tray_icon_manager.status("Running", f"Listening on port {SC4MP_PORT}. You may now use the SC4MP Launcher to join.")
 
 			report("- listening for connections...")
-			s.listen(5)
+			s.listen(128)
 
 			# Stop waiting for a connection every second, since on Windows Ctrl+C can't interrupt the wait
 			s.settimeout(1)
@@ -1090,9 +1090,17 @@ class Server(th.Thread):
 			client_requests = {}
 			client_requests_cleared = datetime.now()
 
+			# Connections blocked from each address since `client_requests` was cleared. Only the first is logged, and the rest are summarised, so an address over its limit can't flood the log
+			client_blocked = {}
+
 			while sc4mp_server_running:
 
 				if datetime.now() >= client_requests_cleared + timedelta(seconds=60):
+
+					for host, blocked in client_blocked.items():
+						if blocked > 1:
+							print(f"[WARNING] {blocked - 1} more connections blocked from {host} in the last minute.")
+					client_blocked = {}
 
 					client_requests = {}
 					client_requests_cleared = datetime.now()
@@ -1109,7 +1117,9 @@ class Server(th.Thread):
 						c.settimeout(sc4mp_config["PERFORMANCE"]["connection_timeout"])
 
 						if (sc4mp_config["PERFORMANCE"]["request_limit"] is not None and host in client_requests and client_requests[host] >= sc4mp_config["PERFORMANCE"]["request_limit"]):
-							print("[WARNING] Connection blocked from " + str(host) + ":" + str(port) + ".")
+							if host not in client_blocked:
+								print("[WARNING] Connection blocked from " + str(host) + ":" + str(port) + ".")
+							client_blocked[host] = client_blocked.get(host, 0) + 1
 							c.close()
 							continue
 						else:
@@ -1117,8 +1127,6 @@ class Server(th.Thread):
 							client_requests[host] += 1
 
 						# report(f"Connection accepted with {host}.")
-
-						self.log_client(c)
 
 						with sc4mp_request_threads_lock:
 							sc4mp_request_threads += 1
@@ -1338,10 +1346,10 @@ class Server(th.Thread):
 
 					# Get latest release info
 					try:
-						with urllib.request.urlopen(f"https://api.github.com/repos/{SC4MP_GITHUB_REPO}/releases/latest", timeout=10) as url:
+						with open_url(f"https://api.github.com/repos/{SC4MP_GITHUB_REPO}/releases/latest") as url:
 							latest_release_info = json.load(url)
 					except urllib.error.URLError as e:
-						raise ServerException("GitHub API call timed out.") from e
+						raise ServerException(f"Unable to reach GitHub ({e.reason}).") from e
 
 					# Download the update if the version doesn't match
 					if force_update or unformat_version(latest_release_info["tag_name"]) > unformat_version(SC4MP_VERSION):
@@ -1406,8 +1414,8 @@ class Server(th.Thread):
 									os.unlink(destination)
 
 								# Download file
-								download_size = int(urllib.request.urlopen(download_url).headers["Content-Length"])
-								with urllib.request.urlopen(download_url) as rfile:
+								download_size = int(open_url(download_url).headers["Content-Length"])
+								with open_url(download_url) as rfile:
 									with open(destination, "wb") as wfile:
 										download_size_downloaded = 0
 										while download_size_downloaded < download_size:
@@ -3297,6 +3305,8 @@ class RequestHandler(BaseRequestHandler):
 
 			try:
 
+				sc4mp_server.log_client(self.c)
+
 				self.recv_request()
 				self.waiting = False
 
@@ -3347,6 +3357,13 @@ class RequestHandler(BaseRequestHandler):
 					self.user_id = self.authenticate_guest(self.c, self.headers.get('user_id'))
 					return
 				self.error("Incorrect password.")
+
+		# Every request that needs logging in needs a user ID
+		#  -> a missing ID would otherwise become the user "None", shared by everyone who sends none
+		#  -> it would also let anyone download a private server's plugins and regions without one
+		user_id = self.headers.get('user_id')
+		if not isinstance(user_id, str) or not user_id:
+			self.error("Invalid user ID.")
 
 		self.user_id = \
 			self.authenticate_user(self.c, self.get_header('user_id', str))
@@ -4562,6 +4579,8 @@ class Logger():
 		self.log = SC4MP_LOG_PATH if sc4mp_server_path == "_SC4MP" else os.path.join(sc4mp_server_path, SC4MP_LOG_PATH)
 		if os.path.exists(self.log):
 			os.remove(self.log)
+		self.lock = th.Lock()
+		self.lines = {}
    
 
 	def write(self, message):
@@ -4608,21 +4627,37 @@ class Logger():
 			# Assemble
 			output = color + timestamp + label + msg_type + message
 
-		# Print
-		try:
-			self.terminal.write(output)
-		except UnicodeEncodeError:
-			# The console can't show some characters (eg. emoji in a chat message on a cp1252 console)
-			encoding = getattr(self.terminal, "encoding", None) or "ascii"
-			self.terminal.write(output.encode(encoding, errors="replace").decode(encoding))
-		with open(self.log, "a", encoding='utf-8') as log:
-			log.write(output)
-			log.close()  
+		# Hold the text until its line ends, so lines from other threads don't run into it (`print()` writes the message and the "\n" separately)
+		thread = th.current_thread()
+		output = self.lines.pop(thread, "") + output
+		if not output.endswith("\n"):
+			self.lines[thread] = output
+			return
+
+		self.print(output)
 
 
 	def flush(self):
 		
+		output = self.lines.pop(th.current_thread(), "")
+		if len(output) > 0:
+			self.print(output)
+
 		self.terminal.flush()
+
+
+	def print(self, output):
+
+		with self.lock:
+			try:
+				self.terminal.write(output)
+			except UnicodeEncodeError:
+				# The console can't show some characters (eg. emoji in a chat message on a cp1252 console)
+				encoding = getattr(self.terminal, "encoding", None) or "ascii"
+				self.terminal.write(output.encode(encoding, errors="replace").decode(encoding))
+			with open(self.log, "a", encoding='utf-8') as log:
+				log.write(output)
+				log.close()  
 
 
 # Main
