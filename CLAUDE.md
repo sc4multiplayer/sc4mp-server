@@ -9,7 +9,7 @@ This is the SC4MP server of the SimCity 4 Multiplayer Project: it hosts regions,
 - **While the server is running, region.json and the savegames in `Regions/` are only written on the `RegionsManager` thread.** Request handler threads hand work to it and wait for the result. Writing them anywhere else caused a race that lost data, and it must never happen again.
 - Write files safely: to a temporary file, flushed to disk, then put in place with one replace. A failed or broken push must leave the region database, the city and its neighbours exactly as they were.
 - Pushes come from players, so check what's read from a savegame before it's copied into other cities.
-- `core/` is shared with sc4mp-client and must stay **byte-for-byte the same** in both repositories. Change it in both together, in matching PRs.
+- `core/` is shared with sc4mp-client and must stay **byte-for-byte the same** in both repositories (when they differ, the Drift workflow opens a "Sync core/" PR). Change it in both together, in matching PRs.
 - Keep older launchers working: anything new they don't send (eg. a header) must have a safe default.
 - **Tests:** `python -m unittest discover tests`.
 
