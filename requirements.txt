@@ -10,6 +10,11 @@
 pillow
 pystray
 
+# certifi: An up-to-date list of trusted certificates, used to reach GitHub (update checks and downloads)
+# on PCs whose Windows certificate list is missing GitHub's. If unavailable, the Windows list is used.
+
+certifi
+
 
 # Build Dependencies (Only required when building Windows executables)
 # --------------------------------------------------------------------
