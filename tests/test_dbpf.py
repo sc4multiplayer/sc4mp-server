@@ -56,16 +56,19 @@ class DBPFTest(unittest.TestCase):
 		cls.savegames = sorted((cls.directory / harness.DEFAULT_REGION).glob("*.sc4"))
 
 
-	def decompress(self, compressed):
+	def decompress(self, compressed, length=None):
 		"""
-		Decompresses `compressed` (the data of a compressed subfile, without its header) with the reader of a real savegame.
+		Decompresses `compressed` (the data of a compressed subfile, without its header) with the reader of a real savegame. `length` is how many bytes it's told to read, by default all of them.
 		"""
+
+		if length is None:
+			length = len(compressed)
 
 		with open_savegame(self.savegames[0]) as savegame:
 			real_file = savegame.file
 			savegame.file = io.BytesIO(compressed)
 			try:
-				return savegame.decompress(len(compressed)).getvalue()
+				return savegame.decompress(length).getvalue()
 			finally:
 				savegame.file = real_file
 
@@ -114,6 +117,18 @@ class DBPFTest(unittest.TestCase):
 			self.assertEqual(int.from_bytes(compressed[6:9], "big"), length)
 
 			self.assertEqual(self.decompress(compressed[9:]), data, f"length {length}")
+
+
+	def test_subfile_at_the_end_of_the_file_is_read(self):
+		"""
+		Guards against a subfile that's the last thing in its file raising a TypeError when there's no error callback, since the 9 bytes `decompress` reads past its end aren't there.
+		"""
+
+		data = b"region view " * 20
+		compressed = DBPF.compress(data)
+
+		# Told the subfile's size with its header, as the reader is
+		self.assertEqual(self.decompress(compressed[9:], len(compressed)), data)
 
 
 	def test_only_the_written_subfile_changes(self):
