@@ -1344,10 +1344,10 @@ class Server(th.Thread):
 
 					# Get latest release info
 					try:
-						with urllib.request.urlopen(f"https://api.github.com/repos/{SC4MP_GITHUB_REPO}/releases/latest", timeout=10) as url:
+						with open_url(f"https://api.github.com/repos/{SC4MP_GITHUB_REPO}/releases/latest") as url:
 							latest_release_info = json.load(url)
 					except urllib.error.URLError as e:
-						raise ServerException("GitHub API call timed out.") from e
+						raise ServerException(f"Unable to reach GitHub ({e.reason}).") from e
 
 					# Download the update if the version doesn't match
 					if force_update or unformat_version(latest_release_info["tag_name"]) > unformat_version(SC4MP_VERSION):
@@ -1412,8 +1412,8 @@ class Server(th.Thread):
 									os.unlink(destination)
 
 								# Download file
-								download_size = int(urllib.request.urlopen(download_url).headers["Content-Length"])
-								with urllib.request.urlopen(download_url) as rfile:
+								download_size = int(open_url(download_url).headers["Content-Length"])
+								with open_url(download_url) as rfile:
 									with open(destination, "wb") as wfile:
 										download_size_downloaded = 0
 										while download_size_downloaded < download_size:
