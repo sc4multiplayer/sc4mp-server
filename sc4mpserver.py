@@ -380,7 +380,13 @@ def get_other_instances():
 					creation = None
 
 				if creation == instance["creation"]:
-					instances[pid] = instance["args"]
+
+					# The arguments go into `updater.bat`, so they have to be strings
+					args = instance["args"]
+					if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+						raise ServerException("The arguments must be a list of strings.")
+
+					instances[pid] = args
 				else:
 					os.unlink(path)	# not running anymore
 
@@ -389,6 +395,25 @@ def get_other_instances():
 				show_error(f"Failed to read the server instance at \"{path}\".\n\n{e}", no_ui=True)
 
 	return instances
+
+
+def list2batch(args):
+	"""Returns the arguments as a command line for a batch file. Each one is quoted, so characters such as `&` aren't run as commands, and `%` is doubled, so it isn't expanded."""
+
+	quoted_args = []
+
+	for arg in args:
+
+		# These can't be quoted in a batch file
+		if '"' in arg or "\r" in arg or "\n" in arg:
+			raise ServerException(f"Invalid argument: {arg!r}")
+
+		# Backslashes before the closing quote would escape it
+		trailing_backslashes = len(arg) - len(arg.rstrip("\\"))
+
+		quoted_args.append('"' + arg.replace("%", "%%") + "\\" * trailing_backslashes + '"')
+
+	return " ".join(quoted_args)
 
 
 def acquire_update_lock():
@@ -868,6 +893,12 @@ def restore(filename):
 			data = load_json(path)
 			directory, filename = os.path.split(os.path.abspath(path))
 			files_entry = data["files"]
+			# The hashcodes and sizes are used in the data files' paths, so check them all before copying anything
+			for original_filename, file_entry in files_entry.items():
+				if not isinstance(file_entry["hashcode"], str) or not re.fullmatch(r"[0-9a-fA-F]+", file_entry["hashcode"]):
+					raise ServerException(f"Invalid hashcode for \"{original_filename}\".")
+				if not isinstance(file_entry["size"], int) or isinstance(file_entry["size"], bool):
+					raise ServerException(f"Invalid size for \"{original_filename}\".")
 			for original_filename, file_entry in files_entry.items():
 				hashcode = file_entry["hashcode"]
 				size = file_entry["size"]
@@ -1434,7 +1465,7 @@ class Server(th.Thread):
 									args = [arg for arg in args if arg not in ("-u", "--force-update")]
 									if "-k" not in args and "--skip-update" not in args:
 										args.append("-k")	# so a failed install relaunches the current version instead of updating again in a loop
-									return subprocess.list2cmdline(args)
+									return list2batch(args)
 
 								# Other servers running from this executable, which have to be stopped for the installer and started again afterwards
 								other_instances = get_other_instances()
