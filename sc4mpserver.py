@@ -41,8 +41,7 @@ from core.database import Database
 from core.dbpf import SC4Savegame
 from core.events import EventChannel
 from core.networking import ClientSocket, ServerSocket, BaseRequestHandler, \
-	NetworkException, ConnectionClosedException, COMMAND_SUBSCRIBE, COMMAND_CHAT, \
-	COMMAND_PLUGINS_DATA, COMMAND_PLUGINS_TABLE, COMMAND_REGIONS_DATA, COMMAND_REGIONS_TABLE
+	NetworkException, ConnectionClosedException, COMMAND_SUBSCRIBE, COMMAND_CHAT
 from core.util import *
 
 # Globals
@@ -2765,15 +2764,12 @@ class RequestHandler(BaseRequestHandler):
 					return
 				self.error("Incorrect password.")
 
-		# Without a user ID the request can't be recorded as a user
+		# Every request that needs logging in needs a user ID
 		#  -> a missing ID would otherwise become the user "None", shared by everyone who sends none
-		#  -> released launchers send none when listing a private server, so reading the files is still allowed
+		#  -> it would also let anyone download a private server's plugins and regions without one
 		user_id = self.headers.get('user_id')
 		if not isinstance(user_id, str) or not user_id:
-			if self.command not in [COMMAND_PLUGINS_DATA, COMMAND_PLUGINS_TABLE, COMMAND_REGIONS_DATA, COMMAND_REGIONS_TABLE]:
-				self.error("Invalid user ID.")
-			self.check_banned(self.c)
-			return
+			self.error("Invalid user ID.")
 
 		self.user_id = \
 			self.authenticate_user(self.c, self.get_header('user_id', str))
@@ -2788,25 +2784,19 @@ class RequestHandler(BaseRequestHandler):
 
 		user_id = hashlib.sha256(user_id.encode()).hexdigest()[:32]
 
-		self.check_banned(c, user_id)
-
-		self.guest = True
-
-		return user_id
-
-
-	def check_banned(self, c, user_id=None):
-		"""Refuses banned addresses, banned users and addresses where a banned mayor has been seen."""
-
 		client_entry = sc4mp_clients_database_manager.get(c.getpeername()[0]) or {}
 		user_entry = sc4mp_users_database_manager.get(user_id) or {}
 		if user_entry.get("ban") or client_entry.get("ban"):
 			self.error("You are banned from this server.")
 
-		# Banned mayors can't come back from the same IP
+		# Banned mayors can't chat as guests from the same IP
 		for ip_user_id in client_entry.get("users", []):
 			if (sc4mp_users_database_manager.get(ip_user_id) or {}).get("ban"):
 				self.error("You are banned from this server.")
+
+		self.guest = True
+
+		return user_id
 
 
 	def authenticate_user(self, c, user_id):
