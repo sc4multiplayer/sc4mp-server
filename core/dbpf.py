@@ -637,7 +637,7 @@ class SC4Savegame(DBPF):
 		return self.cSC4BudgetSimulator
 
 
-if __name__ == "__main__":
+def main():
 
 	# For looking into a savegame or `SimCity 4.cfg` by hand: prints what's read, and writes a savegame's region view and budget subfiles
 	# decompressed, next to where it's run, to look at in a hex editor
@@ -670,3 +670,8 @@ if __name__ == "__main__":
 		cfg = SC4Config(filename, 0, error)
 
 		print(cfg.get_simcity_4_cfg())
+
+
+if __name__ == "__main__":
+
+	main()
