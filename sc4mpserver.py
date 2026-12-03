@@ -2627,8 +2627,10 @@ class RegionsManager(th.Thread):
 		return os.path.getmtime(os.path.join(sc4mp_server_path, "Regions"))
 
 
-	# The connection types that are networks SC4 builds at the border, not ferries
-	#  -> Rail, road, highway, power line, pipe, subway, light rail, avenue, street, monorail and ground highway
+	# The connection types that are networks SC4 builds at the border
+	#  -> Rail, road, highway, power line, pipe, subway, light rail, avenue, the NAM's RHW, monorail and ground highway
+	#  -> Not 9, which SC4 adds wherever water meets the border, so it isn't a network
+	#  -> Streets and one-way roads make no connections, so they have no type
 	NETWORK_CONNECTION_TYPES = (1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12)
 
 	MAX_SYNCED_DEALS = 6	# deals between two cities: one of each type (buying and selling power, water and garbage)
