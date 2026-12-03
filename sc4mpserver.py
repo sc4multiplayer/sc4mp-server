@@ -76,6 +76,7 @@ SC4MP_STOP_TIMEOUT = 30	# seconds to wait for a running server to stop before en
 SC4MP_UPDATE_CHECK_INTERVAL = 6 * 3600	# seconds between update checks while the server runs
 SC4MP_UPDATE_IDLE_TIME = 30 * 60	# seconds since the last city was saved before an update is installed
 SC4MP_DATE_SUBFILE_HASHES = 500	# date subfile hashes kept per tile to recognise savegames SC4 only rewrote as a neighbour (one per save, so without a limit `region.json` grows with every autosave)
+SC4MP_DIFFICULTIES = {"easy": 0, "medium": 1, "hard": 2}	# difficulties as SC4 saves them in a savegame's region view subfile (`starCount`)
 
 SC4MP_CONFIG_DEFAULTS = [
 	("NETWORK", [
@@ -105,6 +106,7 @@ SC4MP_CONFIG_DEFAULTS = [
 		("max_region_claims", 1),
 		#("max_total_claims", None), 		#TODO max claims accross entire server
 		("godmode_filter", True),
+		("required_difficulty", ""),	# "easy", "medium" or "hard", or empty for any (not None, since the config reads a value as the type of its default)
 		("user_plugins", False),
 	]),
 	("PERFORMANCE", [
@@ -2304,6 +2306,16 @@ class RegionsManager(th.Thread):
 									if savegameModeFlag == 0:
 										self.outputs[save_id] = "You must establish a city before claiming a tile."
 								
+								# Filter out cities on another difficulty than the one the server requires
+								#  -> The difficulty is chosen when a city is established, and can't be changed afterwards
+								#  -> A godmode tile has no difficulty yet, so it's left to the godmode filter
+								#  -> An unknown setting refuses every city, with a message that shows the host what's set
+								required_difficulty = sc4mp_config["RULES"]["required_difficulty"]
+								if required_difficulty:
+									required_difficulty = required_difficulty.lower()
+									if savegameModeFlag != 0 and savegame.SC4ReadRegionalCity["starCount"] != SC4MP_DIFFICULTIES.get(required_difficulty):
+										self.outputs[save_id] = f"This server requires cities on {required_difficulty} difficulty."
+
 								# Filter out cities of the wrong size
 								if "size" in entry:
 									if (savegameSizeX != savegameSizeY or savegameSizeX != entry["size"]):
