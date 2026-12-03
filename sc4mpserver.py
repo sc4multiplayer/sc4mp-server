@@ -2764,6 +2764,13 @@ class RequestHandler(BaseRequestHandler):
 					return
 				self.error("Incorrect password.")
 
+		# Every request that needs logging in needs a user ID
+		#  -> a missing ID would otherwise become the user "None", shared by everyone who sends none
+		#  -> it would also let anyone download a private server's plugins and regions without one
+		user_id = self.headers.get('user_id')
+		if not isinstance(user_id, str) or not user_id:
+			self.error("Invalid user ID.")
+
 		self.user_id = \
 			self.authenticate_user(self.c, self.get_header('user_id', str))
 
