@@ -194,5 +194,48 @@ class UnlimitedClaimsTest(SaveTestCase):
 			self.assertEqual(self.server.tile(x, 0)["owner"], harness.hash_user_id("land-baron"))
 
 
+class BrokenDatabaseTest(harness.ServerTestCase):
+
+	new_server_for_each_test = True	# the test breaks the region database
+
+
+	def test_push_refused_when_region_database_is_broken(self):
+		"""
+		A region database that can't be read refuses pushes, instead of being replaced by one with only the pushed city.
+		"""
+
+		path = self.temporary_directory() / "city.sc4"
+		savegame = harness.make_savegame(self.server.savegame_path(0, 0), path, date=1)
+		database = self.server.path / "Regions" / harness.DEFAULT_REGION / "_Database" / "region.json"
+		broken = database.read_text(encoding="utf-8")[:-10]
+		database.write_text(broken, encoding="utf-8")
+
+		self.assertNotEqual(self.server.push("ivan", [savegame]), "ok")
+		self.assertEqual(database.read_text(encoding="utf-8"), broken)
+
+
+class DateSubfileHashesTest(harness.ServerTestCase):
+
+
+	def test_only_recent_hashes_are_kept(self):
+		"""
+		A tile keeps the date subfile hashes of its recent saves, not one for every save it ever had, so `region.json` doesn't grow with every autosave.
+		"""
+
+		import sc4mpserver
+		from core.dbpf import SC4Savegame
+
+		path = harness.make_savegame(self.server.savegame_path(0, 4), self.temporary_directory() / "city.sc4", city="Hashville", mayor="Alice", date=7)
+		entry = {"owner": None, "date_subfile_hashes": [f"{i:032x}" for i in range(sc4mpserver.SC4MP_DATE_SUBFILE_HASHES + 100)]}
+		with SC4Savegame(path, error_callback=print) as savegame:
+			savegame.get_SC4ReadRegionalCity()
+			sc4mpserver.set_savegame_data(entry, savegame)
+
+		hashes = entry["date_subfile_hashes"]
+		self.assertEqual(len(hashes), sc4mpserver.SC4MP_DATE_SUBFILE_HASHES)
+		self.assertEqual(hashes[0], f"{101:032x}")	# the oldest ones went
+		self.assertNotIn(hashes[-1], [f"{i:032x}" for i in range(sc4mpserver.SC4MP_DATE_SUBFILE_HASHES + 100)])	# the new save's is last
+
+
 if __name__ == "__main__":
 	unittest.main()
