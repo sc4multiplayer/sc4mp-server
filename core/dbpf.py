@@ -13,8 +13,7 @@ class DBPF:
 
 	MAX_DECOMPRESSED_SIZE = 4_000_000	# bytes. The subfiles read here are a few KB, so more means the file is broken or malicious
 
-	# A compressed subfile starts with its compressed size (4 bytes), the compression ID 0xFB10 (2 bytes) and its decompressed size (3
-	# bytes), before the compressed data
+	# A compressed subfile starts with its compressed size (4 bytes), the compression ID 0xFB10 (2 bytes) and its decompressed size (3 bytes), before the compressed data
 	NONSENSE_BYTE_OFFSET = 9
 
 
@@ -114,8 +113,7 @@ class DBPF:
 
 			while length > 0 and len(answer) <= self.MAX_DECOMPRESSED_SIZE:
 
-				# How many plain bytes follow, how many to copy from what's decompressed, and from how far back, depending on the
-				# control character's range
+				# How many plain bytes follow, how many to copy from what's decompressed, and from how far back, depending on the control character's range
 				cc = self.read_UL1(self.file)
 				length -= 1
 
@@ -175,8 +173,7 @@ class DBPF:
 					try:
 						answer.append(answer[fromoffset + index])
 					except IndexError:
-						# A copy from before the start of the data, which happens in the bytes read past the end of the subfile (see
-						# above). What was decompressed until then is the whole subfile.
+						# A copy from before the start of the data, which happens in the bytes read past the end of the subfile (see above). What was decompressed until then is the whole subfile.
 						return io.BytesIO(answer)
 
 		except Exception:
@@ -639,8 +636,7 @@ class SC4Savegame(DBPF):
 
 def main():
 
-	# For looking into a savegame or `SimCity 4.cfg` by hand: prints what's read, and writes a savegame's region view and budget subfiles
-	# decompressed, next to where it's run, to look at in a hex editor
+	# For looking into a savegame or `SimCity 4.cfg` by hand: prints what's read, and writes a savegame's region view and budget subfiles decompressed, next to where it's run, to look at in a hex editor
 
 	import sys
 
