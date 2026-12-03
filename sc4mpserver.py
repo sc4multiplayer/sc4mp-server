@@ -748,16 +748,22 @@ def send_filestream(c, rootpath):
 
 	file_table = get_file_table(rootpath)
 
-	# Receive the filetable from the client and verify it
-	ft = [tuple(item) for item in c.recv_json()]
-	for item in ft:
-		if not item in file_table:
+	# Refuse file tables larger than the server's own one as JSON (the launcher sends back entries from it) before reading them, so they can't fill the memory
+	data_size = struct.unpack("I", c.recv_exact(struct.calcsize("I")))[0]
+	if data_size > len(json.dumps(file_table)):
+		c.close()
+		return
+
+	# Receive the filetable from the client and verify it. Repeated entries are sent once
+	requested = list(dict.fromkeys(tuple(item) for item in json.loads(c.recv_exact(data_size).decode())))
+	entries = set(file_table)
+	for item in requested:
+		if not item in entries:
 			c.close()
 			return
-	filetable = ft
 
 	# Loop through the filetable and send the respective data
-	for _, size, relpath in filetable:
+	for _, size, relpath in requested:
 		with open(os.path.join(rootpath, relpath), "rb") as file:
 			size_read = 0
 			while True:
