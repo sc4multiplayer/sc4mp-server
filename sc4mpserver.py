@@ -2307,9 +2307,9 @@ class RegionsManager(th.Thread):
 										self.outputs[save_id] = "You must establish a city before claiming a tile."
 								
 								# Filter out cities on another difficulty than the one the server requires
-								#  -> The difficulty is chosen when a city is established, and can't be changed afterwards
-								#  -> A godmode tile has no difficulty yet, so it's left to the godmode filter
-								#  -> An unknown setting refuses every city, with a message that shows the host what's set
+								#  -> the difficulty is chosen when a city is established, and can't be changed afterwards
+								#  -> a godmode tile has no difficulty yet, so it's left to the godmode filter
+								#  -> an unknown setting refuses every city, with a message that shows the host what's set
 								required_difficulty = sc4mp_config["RULES"]["required_difficulty"]
 								if required_difficulty:
 									required_difficulty = required_difficulty.lower()
