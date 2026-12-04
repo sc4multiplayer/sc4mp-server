@@ -1,6 +1,7 @@
-"""Logging in: tokens, passwords and guests."""
+"""Logging in: tokens, passwords, guests, private servers, bans and the limit of users on one IP address."""
 
 import hashlib
+import json
 import unittest
 
 import harness
@@ -65,6 +66,41 @@ class PrivateTest(harness.ServerTestCase):
 			self.assertTrue(s.regions_table())
 
 
+class PrivatePasswordTest(harness.ServerTestCase):
+
+	PASSWORD = "llama"
+
+	server_config = {
+		"SECURITY": {
+			"private": True,
+			"password_enabled": True,
+			"password": PASSWORD,
+		},
+	}
+
+
+	def test_files_need_the_password(self):
+		"""Guards against a private server's plugins and regions being downloaded by players who don't have its password."""
+
+		with self.server.connect("private-outsider", "alpaca") as s:
+			with self.assertRaises(RefusedException) as refusal:
+				s.plugins_table()
+		self.assertEqual(str(refusal.exception), "Incorrect password.")
+
+		with self.server.connect("private-member", self.PASSWORD) as s:
+			self.assertTrue(s.regions_table())
+
+
+	def test_guests_cant_chat(self):
+		"""Guards against players without the password chatting on a private server, which Readme.html says guests can't."""
+
+		self.assertIs(self.server.info["guest_chat"], False)
+
+		with self.assertRaises(RefusedException) as refusal:
+			self.server.chat("private-guest", "hello", password="")
+		self.assertEqual(str(refusal.exception), "Incorrect password.")
+
+
 class PasswordTest(harness.ServerTestCase):
 
 	PASSWORD = "llama"
@@ -91,6 +127,15 @@ class PasswordTest(harness.ServerTestCase):
 
 		with self.server.connect("member", self.PASSWORD) as s:
 			self.assertEqual(len(s.token("member")), 32)
+
+
+	def test_files_dont_need_the_password(self):
+		"""Guards against a server that isn't private hiding its plugins and regions, and so its stats in the server list, from players who haven't entered the password yet."""
+
+		with self.server.connect() as s:
+			self.assertTrue(s.plugins_table())
+		with self.server.connect() as s:
+			self.assertTrue(s.regions_table())
 
 
 	def test_wrong_password(self):
@@ -129,6 +174,118 @@ class PasswordTest(harness.ServerTestCase):
 			with self.assertRaises(RefusedException) as refusal:
 				s.save()
 		self.assertEqual(str(refusal.exception), "Incorrect password.")
+
+
+class BannedUserTest(harness.ServerTestCase):
+
+	# Hosts ban a player by setting "ban" on their entry in the users database
+	server_files = {
+		"_Database/users.json": json.dumps({harness.hash_user_id("banned-player"): {"ban": True}}),
+	}
+
+
+	def test_banned_player_cant_log_in(self):
+		"""Guards against a banned player getting a token (and so saving cities) or chatting."""
+
+		with self.server.connect("banned-player") as s:
+			with self.assertRaises(RefusedException) as refusal:
+				s.token("banned-player")
+		self.assertEqual(str(refusal.exception), "You are banned from this server.")
+
+		with self.assertRaises(RefusedException) as refusal:
+			self.server.chat("banned-player", "hello")
+		self.assertEqual(str(refusal.exception), "You are banned from this server.")
+
+		# Other players on the same IP address aren't affected
+		with self.server.connect("innocent-player") as s:
+			self.assertEqual(len(s.token("innocent-player")), 32)
+
+
+class BannedAddressTest(harness.ServerTestCase):
+
+	# Hosts ban an IP address by setting "ban" on its entry in the clients database
+	server_files = {
+		"_Database/clients.json": json.dumps({harness.HOST: {"ban": True}}),
+	}
+
+
+	def test_nobody_can_log_in_from_a_banned_address(self):
+		"""Guards against a banned IP address getting around the ban with a new user ID."""
+
+		with self.server.connect("new-player") as s:
+			with self.assertRaises(RefusedException) as refusal:
+				s.token("new-player")
+		self.assertEqual(str(refusal.exception), "You are banned from this server.")
+
+
+class BannedMayorAddressTest(harness.ServerTestCase):
+
+	PASSWORD = "llama"
+
+	server_config = {
+		"SECURITY": {
+			"password_enabled": True,
+			"password": PASSWORD,
+		},
+	}
+
+	# A banned player who has logged in from this IP address before
+	server_files = {
+		"_Database/users.json": json.dumps({harness.hash_user_id("banned-mayor"): {"ban": True}}),
+		"_Database/clients.json": json.dumps({harness.HOST: {"users": [harness.hash_user_id("banned-mayor")]}}),
+	}
+
+
+	def test_guests_cant_chat_from_a_banned_mayors_address(self):
+		"""Guards against a banned player coming back to chat as a guest, which needs no password and no known user ID."""
+
+		with self.assertRaises(RefusedException) as refusal:
+			self.server.chat("guest-alias", "hello", password="")
+		self.assertEqual(str(refusal.exception), "You are banned from this server.")
+
+
+class UserLimitTest(harness.ServerTestCase):
+
+	server_config = {
+		"SECURITY": {
+			"max_ip_users": 2,
+		},
+	}
+
+
+	def test_user_limit(self):
+		"""Guards against one IP address making more user IDs than `max_ip_users` allows, or a known one being locked out."""
+
+		for user_id in ["limit-player-1", "limit-player-2"]:
+			with self.server.connect(user_id) as s:
+				s.token(user_id)
+
+		with self.server.connect("limit-player-3") as s:
+			with self.assertRaises(RefusedException) as refusal:
+				s.token("limit-player-3")
+		self.assertEqual(str(refusal.exception), "User limit exceeded.")
+
+		# The ones it already knows can still log in
+		with self.server.connect("limit-player-1") as s:
+			self.assertEqual(len(s.token("limit-player-1")), 32)
+
+
+class NoUserLimitTest(harness.ServerTestCase):
+
+	server_config = {
+		"SECURITY": {
+			"max_ip_users": None,
+		},
+	}
+
+
+	def test_no_user_limit(self):
+		"""Guards against an empty `max_ip_users` limiting players instead of meaning no limit."""
+
+		for count in range(5):
+			user_id = f"unlimited-player-{count}"
+			with self.server.connect(user_id) as s:
+				self.assertEqual(len(s.token(user_id)), 32)
 
 
 if __name__ == "__main__":
