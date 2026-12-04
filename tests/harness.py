@@ -236,6 +236,30 @@ class ServerProcess:
 			raise AssertionError(f"The server didn't stop within {timeout} seconds.{self.log_tail()}") from None
 
 
+	def request_stop(self):
+		"""Asks the server to stop cleanly, like `--stop` (and `stop.bat`) does."""
+
+		request_path = self.path / "stop.json"
+		request_path.with_suffix(".tmp").write_text("{}")
+		os.replace(request_path.with_suffix(".tmp"), request_path)	# so the server never finds the file while it's still open here
+
+
+	def restart(self):
+		"""Stops the server cleanly and starts it again with the same files, eg. to check what it keeps across restarts."""
+
+		# The server's threads take up to a tenth of a second to notice it's running, and a server stopped before that never exits
+		time.sleep(0.5)
+
+		self.request_stop()
+		exit_code = self.wait()
+		if exit_code != 0:
+			raise AssertionError(f"The server stopped with exit code {exit_code}.{self.log_tail()}")
+
+		self.log_file.close()
+		self.info = None	# so `start` waits for the new process to answer
+		self.start()
+
+
 	def cleanup(self):
 		"""Ends the server if it's still running, and deletes its files."""
 
