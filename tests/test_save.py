@@ -237,5 +237,55 @@ class DateSubfileHashesTest(harness.ServerTestCase):
 		self.assertNotIn(hashes[-1], [f"{i:032x}" for i in range(sc4mpserver.SC4MP_DATE_SUBFILE_HASHES + 100)])	# the new save's is last
 
 
+class RequiredDifficultyTest(harness.ServerTestCase):
+	"""A server that only accepts cities on one difficulty. Without the setting, any difficulty is accepted, which the tests of `SaveTest` already push."""
+
+	server_config = {"RULES": {"required_difficulty": "Medium", "godmode_filter": False}}
+
+
+	def savegame(self, x, y, difficulty, **values):
+		"""Makes a savegame of a city on a difficulty (0 is easy, 1 medium and 2 hard) at a tile, from the server's savegame of that tile."""
+
+		def set_difficulty(region_view):
+			# The default region's savegames have version 1.13 of the region view subfile, where the difficulty is the byte after the mayor rating
+			return region_view[:37] + bytes([difficulty]) + region_view[38:]
+
+		path = self.temporary_directory() / "city.sc4"
+		return harness.make_savegame(self.server.savegame_path(x, y), path, edit=set_difficulty, **values)
+
+
+	def test_city_on_another_difficulty_is_refused(self):
+		"""Guards against cities on another difficulty being stored, eg. if the setting isn't read or the filter isn't applied."""
+
+		hashcode = self.server.tile(0, 0)["hashcode"]
+
+		savegame = self.savegame(0, 0, 2, city="Hardville", mayor="Alice")
+		self.assertEqual(self.server.push("alice", [savegame]), "This server requires cities on medium difficulty.")
+
+		tile = self.server.tile(0, 0)
+		self.assertIsNone(tile["owner"])
+		self.assertEqual(tile["hashcode"], hashcode)
+
+
+	def test_city_on_required_difficulty_is_accepted(self):
+		"""Guards against the filter refusing cities on the difficulty it requires, eg. if the difficulties were numbered wrong."""
+
+		savegame = self.savegame(4, 0, 1, city="Mediumville", mayor="Bob")
+		self.assertEqual(self.server.push("bob", [savegame]), "ok")
+
+		tile = self.server.tile(4, 0)
+		self.assertEqual(tile["owner"], harness.hash_user_id("bob"))
+		self.assertEqual(tile["difficulty"], 1)
+
+
+	def test_godmode_tile_is_accepted(self):
+		"""Guards against tiles in godmode being refused on servers that let players claim them, since no difficulty is chosen until a city is established."""
+
+		savegame = self.savegame(8, 0, 2, mode=0)
+		self.assertEqual(self.server.push("carol", [savegame]), "ok")
+
+		self.assertEqual(self.server.tile(8, 0)["owner"], harness.hash_user_id("carol"))
+
+
 if __name__ == "__main__":
 	unittest.main()
