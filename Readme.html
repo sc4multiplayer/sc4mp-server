@@ -69,6 +69,12 @@
                 <p><b>backup_server_on_startup:</b> when this setting is set to "True", the server will always backup when starting up. Set this value to "False" if you would like the server to backup only after the backup interval.</p>
                 <p><b>max_server_backup_days:</b> the maximum amount of days to keep server backups.</p>
 				<p><b>max_savegame_backups:</b> the maximum amount of backups to keep of one savegame in the region directory backups. Set the value to "None" for no limit.</p>
+			<h3>Albums</h3>
+				<p>Pictures players take in SimCity 4 are shared with everyone playing in the same region, in SimCity 4's photo album and in the launcher. Guests can see the pictures, but can't share their own. To delete a picture, delete its file from the region's folder in the "Albums" subdirectory (in the system tray menu, "Manage..." then "Albums").</p>
+				<p><b>enabled:</b> when this setting is set to "True", players can share pictures. Set this to "False" to turn albums off.</p>
+				<p><b>max_picture_size:</b> the largest picture players can share, in megabytes. Set the value to "None" for no limit.</p>
+				<p><b>max_region_size:</b> the most space one region's pictures can take up, in megabytes. When a region's album is full, new pictures are rejected until some are deleted. Set the value to "None" for no limit.</p>
+				<p><b>max_user_pictures:</b> the most pictures one player can share in a region. Set the value to "None" for no limit.</p>
 			<h3>Updates</h3>
 				<p><b>auto_update:</b> when this setting is set to "True", the server checks for a new release when it starts and every few hours while it runs, and installs it (while it runs, it waits until the server isn't in use first). Set this to "False" to update only when you choose to (with the "--force-update" option). Only the Windows executable updates itself.</p>
         <!--<h2>Managing your server</h2>
