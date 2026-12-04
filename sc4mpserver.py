@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import ctypes
 import hashlib
 import inspect
@@ -18,6 +19,7 @@ import threading as th
 import time
 import traceback
 import platform
+import zlib
 from argparse import ArgumentParser, Namespace
 from collections import deque
 from datetime import datetime, timedelta
@@ -76,6 +78,8 @@ SC4MP_STOP_TIMEOUT = 30	# seconds to wait for a running server to stop before en
 SC4MP_UPDATE_CHECK_INTERVAL = 6 * 3600	# seconds between update checks while the server runs
 SC4MP_UPDATE_IDLE_TIME = 30 * 60	# seconds since the last city was saved before an update is installed
 SC4MP_DATE_SUBFILE_HASHES = 500	# date subfile hashes kept per tile to recognise savegames SC4 only rewrote as a neighbour (one per save, so without a limit `region.json` grows with every autosave)
+SC4MP_SAVEGAME_BACKUP_INLINE_SIZE = 2048	# bytes. Parts of a savegame backup up to this size are kept in its manifest instead of their own files, since each file takes up at least a few KB on disk
+SC4MP_SAVEGAME_BACKUP_CONVERSIONS = 2	# plain savegame backups stored as subfiles per save, so the backups of older servers are converted a few at a time instead of slowing down one save
 
 SC4MP_CONFIG_DEFAULTS = [
 	("NETWORK", [
@@ -199,6 +203,13 @@ def main():
 			restore(args.restore)
 			return
 
+		# --restore-savegame argument
+		if args.restore_savegame:
+			if len(args.restore_savegame) < 2 or len(args.restore_savegame) > 3:
+				raise ServerException("The \"--restore-savegame\" option takes a region, a tile and optionally a backup.")
+			restore_savegame(*args.restore_savegame)
+			return
+
 		# -p / --prep argument
 		global sc4mp_nostart
 		if args.prep is True:
@@ -260,6 +271,8 @@ def parse_args() -> Namespace:
 	parser.add_argument("-u", "--force-update", help="force update at startup (Windows-only)", action="store_true")
 
 	parser.add_argument("-r", "--restore", help="restore the server to the specified backup")
+
+	parser.add_argument("--restore-savegame", help="REGION X_Y [BACKUP]: rebuild a savegame backup of the city at a tile (eg. \"Hills 0_4 20260101120000\"), or its newest backup if none is given", nargs="+", metavar="ARG")
 
 	parser.add_argument("-v", "--verbose",
 					 help="increase stdout/log verbosity",
@@ -883,6 +896,197 @@ def restore(filename):
 	raise ServerException("File not found.")
 
 
+def restore_savegame(region, coords, name=None):
+	"""Rebuilds a savegame backup of the city at a tile (`--restore-savegame`) as a plain savegame in `_Backups/restores/savegames`, next to where `restore` puts the files of server backups. The newest backup if no name is given."""
+
+	region = sanitize_directory_name(region)
+	if not re.fullmatch(r"[0-9]+_[0-9]+", coords):
+		raise ServerException("The tile must be given as \"x_y\", eg. \"0_4\".")
+	backup_directory = os.path.join(sc4mp_server_path, "Regions", region, "_Backups", coords)
+	if not os.path.isdir(backup_directory):
+		raise ServerException(f"There are no savegame backups of {coords} in \"{region}\".")
+
+	# The backup with that name, whether it's a plain savegame or a manifest, or else the newest backup (they're named by the time they were made)
+	backups = get_savegame_backups(backup_directory)
+	backup = None
+	for filename in backups:
+		if name is None:
+			if filename != "reset.sc4":
+				backup = filename
+		elif os.path.splitext(filename)[0] == os.path.splitext(name)[0]:
+			backup = filename
+	if backup is None:
+		raise ServerException(f"There's no savegame backup \"{name}\" of {coords} in \"{region}\". The backups are: {', '.join(backups)}.")
+
+	destination = os.path.join(sc4mp_server_path, "_Backups", "restores", "savegames", region, coords, os.path.splitext(backup)[0] + ".sc4")
+	print(f"Restoring savegame backup \"{os.path.join(backup_directory, backup)}\" to \"{destination}\"")
+	data = read_savegame_backup(backup_directory, backup)
+	os.makedirs(os.path.dirname(destination), exist_ok=True)
+	with open(destination, "wb") as file:
+		file.write(data)
+	print("- done.")
+
+
+def get_savegame_backups(backup_directory):
+	"""Returns the file names of the savegame backups in a tile's backups folder, sorted, so oldest first: plain savegames (`reset.sc4` and `<timestamp>.sc4`) and manifests of backups stored as subfiles (`<timestamp>.json`). The deletion policy lists backups with this, since the folder also has the `subfiles` folder."""
+
+	backups = []
+	for filename in os.listdir(backup_directory):
+		if filename.endswith(".sc4") or filename.endswith(".json"):
+			backups.append(filename)
+	return sorted(backups)
+
+
+def delete_savegame_backup(backup_directory, filename):
+	"""Deletes a savegame backup (a name from `get_savegame_backups`), and then the subfiles only it used."""
+
+	os.remove(os.path.join(backup_directory, filename))
+	if filename.endswith(".json"):
+		sweep_savegame_backup_subfiles(backup_directory)
+
+
+def sweep_savegame_backup_subfiles(backup_directory):
+	"""Deletes the subfiles no savegame backup's manifest uses (mark and sweep), and the temporary files a crash left. Only run in the thread that writes backups, so it never races a backup being written."""
+
+	subfiles_directory = os.path.join(backup_directory, "subfiles")
+	if not os.path.isdir(subfiles_directory):
+		return
+
+	# Mark the subfiles the manifests use. If one can't be read, nothing is deleted, since its subfiles aren't known
+	used = set()
+	for filename in get_savegame_backups(backup_directory):
+		if filename.endswith(".json"):
+			try:
+				manifest = load_json(os.path.join(backup_directory, filename))
+				for part in manifest["parts"]:
+					if "md5" in part:
+						used.add(part["md5"])
+			except Exception as e:
+				show_error(f"Unable to read the savegame backup \"{os.path.join(backup_directory, filename)}\", so no subfiles were deleted.\n\n{e}")
+				return
+
+	# Sweep the others
+	for filename in os.listdir(subfiles_directory):
+		if filename.endswith(".tmp") or filename.split(".")[0] not in used:
+			os.remove(os.path.join(subfiles_directory, filename))
+	for filename in os.listdir(backup_directory):
+		if filename.endswith(".tmp"):
+			os.remove(os.path.join(backup_directory, filename))
+
+
+def get_savegame_parts(data):
+	"""Returns the byte ranges of a savegame, in order and with no gaps, as (offset, size): its subfiles from the DBPF index, and the stretches between them (the header, the index, holes and padding). A file that can't be split that way (not a DBPF, or index entries that overlap or point past the end) is one range."""
+
+	whole_file = [(0, len(data))]
+
+	if len(data) < 96 or data[:4] != b"DBPF":
+		return whole_file
+
+	# The index (see `core/dbpf.py`). Its entries are 24 bytes in index version 7.1, otherwise 20, ending with the subfile's offset and size
+	index_major_version, index_count, index_offset = struct.unpack_from("<LLL", data, 32)
+	index_minor_version = struct.unpack_from("<L", data, 60)[0] - 1
+	entry_size = 20
+	if index_major_version == 7 and index_minor_version == 1:
+		entry_size = 24
+	if index_offset + index_count * entry_size > len(data):
+		return whole_file
+	subfiles = set()
+	for index in range(index_count):
+		offset, size = struct.unpack_from("<LL", data, index_offset + (index + 1) * entry_size - 8)
+		if size == 0:
+			continue
+		if offset + size > len(data):
+			return whole_file
+		subfiles.add((offset, size))
+
+	parts = []
+	position = 0
+	for offset, size in sorted(subfiles):
+		if offset < position:
+			return whole_file
+		if offset > position:
+			parts.append((position, offset - position))
+		parts.append((offset, size))
+		position = offset + size
+	if position < len(data):
+		parts.append((position, len(data) - position))
+	return parts
+
+
+def write_file_atomically(filename, data):
+	"""Writes a file through a temporary file, so a crash can't leave it half written."""
+
+	temp_filename = f"{filename}.tmp"
+	with open(temp_filename, "wb") as file:
+		file.write(data)
+		file.flush()
+		os.fsync(file.fileno())
+	os.replace(temp_filename, filename)
+
+
+def store_savegame_backup(backup_directory, filename):
+	"""Stores a plain savegame backup (`<timestamp>.sc4`) as subfiles (`subfiles/<md5>.z`, zlib-compressed) and a manifest (`<timestamp>.json`), then deletes it. Subfiles that didn't change since another backup are byte-identical, so they're only stored once. The format is in `Readme.html`."""
+
+	path = os.path.join(backup_directory, filename)
+	with open(path, "rb") as file:
+		data = file.read()
+
+	# The subfiles first, so a crash leaves at most subfiles no manifest uses, which the next sweep deletes
+	subfiles_directory = os.path.join(backup_directory, "subfiles")
+	os.makedirs(subfiles_directory, exist_ok=True)
+	parts = []
+	for offset, size in get_savegame_parts(data):
+		part_data = data[offset:offset + size]
+		if size <= SC4MP_SAVEGAME_BACKUP_INLINE_SIZE:
+			parts.append({"inline": base64.b64encode(part_data).decode()})
+			continue
+		hashcode = hashlib.md5(part_data).hexdigest()
+		subfile_filename = os.path.join(subfiles_directory, hashcode + ".z")
+		if not os.path.exists(subfile_filename):
+			write_file_atomically(subfile_filename, zlib.compress(part_data, 6))
+		parts.append({"md5": hashcode, "size": size})
+
+	# Then the manifest, and the plain savegame is only deleted once the manifest rebuilds it
+	manifest = {"md5": hashlib.md5(data).hexdigest(), "size": len(data), "parts": parts}
+	manifest_filename = os.path.splitext(filename)[0] + ".json"
+	write_file_atomically(os.path.join(backup_directory, manifest_filename), json.dumps(manifest, separators=(",", ":")).encode())
+	# The manifest gets the plain backup's modified time, since backups are sorted by when they were written (see `RegionsManager.get_backup_filenames`)
+	#  -> Otherwise a converted backup would look newer than the ones written after it
+	#  -> And pruning, which never deletes the newest few, could delete those instead
+	stat = os.stat(path)
+	os.utime(os.path.join(backup_directory, manifest_filename), ns=(stat.st_atime_ns, stat.st_mtime_ns))
+	try:
+		read_savegame_backup(backup_directory, manifest_filename)
+	except Exception:
+		os.remove(os.path.join(backup_directory, manifest_filename))
+		raise
+	os.remove(path)
+
+
+def read_savegame_backup(backup_directory, filename):
+	"""Returns the contents of a savegame backup (a name from `get_savegame_backups`). A backup stored as subfiles is rebuilt from its manifest, checking each subfile and the whole file against their md5."""
+
+	path = os.path.join(backup_directory, filename)
+	if not filename.endswith(".json"):
+		with open(path, "rb") as file:
+			return file.read()
+
+	manifest = load_json(path)
+	data = bytearray()
+	for part in manifest["parts"]:
+		if "inline" in part:
+			data += base64.b64decode(part["inline"])
+			continue
+		with open(os.path.join(backup_directory, "subfiles", part["md5"] + ".z"), "rb") as file:
+			part_data = zlib.decompress(file.read())
+		if len(part_data) != part["size"] or hashlib.md5(part_data).hexdigest() != part["md5"]:
+			raise ServerException(f"The subfile \"{part['md5']}\" of the savegame backup \"{path}\" is corrupted.")
+		data += part_data
+	if len(data) != manifest["size"] or hashlib.md5(data).hexdigest() != manifest["md5"]:
+		raise ServerException(f"The savegame backup \"{path}\" doesn't rebuild to the savegame it was made from.")
+	return bytes(data)
+
+
 def show_error(e, no_ui=False):
 	
 	message = None
@@ -1269,6 +1473,17 @@ class Server(th.Thread):
 						f"cd /d \"{exec_dir}\"\n",
 						"set /p backup=\"Enter a backup to restore...\"\n",
 						f"sc4mpserver.exe -s \"{sc4mp_server_path}\" --restore %backup%\n",
+						"pause\n",
+					])
+
+				with open(os.path.join(path, "restore-savegame.bat"), "w") as batch_file:
+					batch_file.writelines([
+						"@echo off\n",
+						f"cd /d \"{exec_dir}\"\n",
+						"set /p region=\"Enter the region of the savegame...\"\n",
+						"set /p tile=\"Enter the tile of the savegame (eg. 0_4)...\"\n",
+						"set /p backup=\"Enter a savegame backup to restore (leave empty for the newest)...\"\n",
+						f"sc4mpserver.exe -s \"{sc4mp_server_path}\" --restore-savegame \"%region%\" %tile% %backup%\n",
 						"pause\n",
 					])
 
@@ -2379,6 +2594,18 @@ class RegionsManager(th.Thread):
 									if not os.path.exists(backup_directory):
 										os.makedirs(backup_directory)
 									self.prune_savegame_backups(backup_directory)
+
+									# Store the previous backups as subfiles, newest first, since most subfiles don't change between saves. The newest backup stays a plain savegame so it can be restored by hand, and `reset.sc4` stays one since tile resets copy it
+									try:
+										previous_backups = []
+										for backup_filename in self.get_backup_filenames(backup_directory):
+											if backup_filename.endswith(".sc4"):
+												previous_backups.append(backup_filename)
+										for backup_filename in list(reversed(previous_backups))[:SC4MP_SAVEGAME_BACKUP_CONVERSIONS]:
+											store_savegame_backup(backup_directory, backup_filename)
+									except Exception as e:
+										show_error(f"Unable to store the previous savegame backups in \"{backup_directory}\" as subfiles.\n\n{e}")
+
 									# Also the savegame as it was pushed, if the server kept something in it
 									#  -> The mayor may go on playing from it, and their next push must find the savegame it started from (see `sync_neighbors`)
 									#  -> It's copied before the stored one, so the stored one is the newest backup
@@ -2664,7 +2891,10 @@ class RegionsManager(th.Thread):
 		remembered = self.md5s.get(path)
 		if remembered is not None and remembered[0] == stat.st_size and remembered[1] == stat.st_mtime_ns:
 			return remembered[2]
-		hashcode = md5(path)
+		if path.endswith(".json"):
+			hashcode = load_json(path).get("md5")	# a backup stored as subfiles has the md5 of the savegame it was made from in its manifest (see `store_savegame_backup`)
+		else:
+			hashcode = md5(path)
 		self.md5s[path] = (stat.st_size, stat.st_mtime_ns, hashcode)
 		return hashcode
 
@@ -2682,10 +2912,10 @@ class RegionsManager(th.Thread):
 		kept = min(self.KEPT_RECENT_BACKUPS, max(maximum - 1, 0))	# within the maximum, with room for `reset.sc4`
 		filenames = self.get_backup_filenames(backup_directory)
 		deletable = filenames[:len(filenames) - kept]
-		while deletable and len(os.listdir(backup_directory)) > maximum:
+		while deletable and len(get_savegame_backups(backup_directory)) > maximum:
 			delete_filename = random.choice(deletable)
 			deletable.remove(delete_filename)
-			os.remove(os.path.join(backup_directory, delete_filename))
+			delete_savegame_backup(backup_directory, delete_filename)
 			self.md5s.pop(os.path.join(backup_directory, delete_filename), None)
 
 
@@ -2698,7 +2928,7 @@ class RegionsManager(th.Thread):
 		Backups written within the same moment are sorted by name, which numbers them in order (see `get_backup_filename`).
 		"""
 
-		filenames = [filename for filename in os.listdir(backup_directory) if filename != "reset.sc4"]
+		filenames = [filename for filename in get_savegame_backups(backup_directory) if filename != "reset.sc4"]
 		return sorted(filenames, key=lambda filename: (os.path.getmtime(os.path.join(backup_directory, filename)), filename))
 
 
@@ -2888,6 +3118,11 @@ class RegionsManager(th.Thread):
 				for backup_filename in reversed(self.get_backup_filenames(backup_directory)):
 					backup_path = os.path.join(backup_directory, backup_filename)
 					if os.path.isfile(backup_path) and self.get_md5(backup_path) == base_hashcode:
+						# A backup stored as subfiles is rebuilt to be read
+						if backup_filename.endswith(".json"):
+							backup_path = os.path.join(temp_directory, "base.sc4")
+							with open(backup_path, "wb") as file:
+								file.write(read_savegame_backup(backup_directory, backup_filename))
 						with SC4Savegame(backup_path, error_callback=show_error) as base:
 							base_region_view = base.get_SC4ReadRegionalCity()
 						if base_region_view["neighborDeals"] is None or (base_region_view["tileXLocation"], base_region_view["tileYLocation"]) != tile:

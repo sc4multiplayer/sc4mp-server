@@ -565,8 +565,8 @@ class SyncTest(SyncTestCase):
 		base = harness.md5(self.server.savegame_path(*bravo))
 		self.assertEqual(self.server.push("sync-bravo-7", [self.city(bravo, 2, connections=[(ROAD, -1, 190)], pending=[], deals=[])], base_hashcodes=[base]), "ok")
 
-		# Its claim, the copy from before the sync, and its push
-		backups = [path for path in (self.server.path / "Regions" / harness.DEFAULT_REGION / "_Backups" / "12_0").iterdir() if path.name != "reset.sc4"]
+		# Its claim, the copy from before the sync, and its push (not the folder of the subfiles older backups are stored as)
+		backups = [path for path in (self.server.path / "Regions" / harness.DEFAULT_REGION / "_Backups" / "12_0").iterdir() if path.name not in ("reset.sc4", "subfiles")]
 		self.assertEqual(len(backups), 3)
 
 
