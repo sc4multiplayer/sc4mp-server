@@ -1,12 +1,12 @@
-"""Save pushes: what the launcher sends when a player saves a city."""
+"""Save pushes: what the launcher sends when a player saves a city, and the rules for claiming tiles."""
 
 import unittest
 
 import harness
 
 
-class SaveTest(harness.ServerTestCase):
-	"""Each test uses its own players and tiles of the default region, so they don't affect each other."""
+class SaveTestCase(harness.ServerTestCase):
+	"""A server to push savegames to. Each test uses its own players and tiles of the default region, so they don't affect each other."""
 
 
 	def savegame(self, x, y, date=1, **values):
@@ -14,6 +14,9 @@ class SaveTest(harness.ServerTestCase):
 
 		path = self.temporary_directory() / "city.sc4"
 		return harness.make_savegame(self.server.savegame_path(x, y), path, date=date, **values)
+
+
+class SaveTest(SaveTestCase):
 
 
 	def test_push_claims_tile(self):
@@ -106,6 +109,89 @@ class SaveTest(harness.ServerTestCase):
 
 		self.assertIsNone(self.server.tile(0, 4)["owner"])
 
+
+class ExpiringClaimTest(SaveTestCase):
+
+	# Claims expire as soon as they're made
+	server_config = {
+		"RULES": {
+			"claim_duration": 0,
+		},
+	}
+
+
+	def test_expired_claim_can_be_taken(self):
+		"""Guards against a claim older than `claim_duration` days keeping other players off the tile."""
+
+		self.assertEqual(self.server.push("old-mayor", [self.savegame(0, 0, city="Old Town", mayor="Ivan")]), "ok")
+
+		savegame = self.savegame(0, 0, date=2, city="New Town", mayor="Judy")
+		self.assertEqual(self.server.push("new-mayor", [savegame]), "ok")
+
+		tile = self.server.tile(0, 0)
+		self.assertEqual(tile["owner"], harness.hash_user_id("new-mayor"))
+		self.assertEqual(tile["hashcode"], harness.md5(savegame))
+
+
+class PermanentClaimTest(SaveTestCase):
+
+	server_config = {
+		"RULES": {
+			"claim_duration": None,
+		},
+	}
+
+
+	def test_claim_never_expires(self):
+		"""Guards against an empty `claim_duration` (`None`), which means claims never expire, letting other players take a claimed tile."""
+
+		self.assertIsNone(self.server.info["claim_duration"])
+
+		first = self.savegame(0, 0, city="Forever", mayor="Kate")
+		self.assertEqual(self.server.push("permanent-mayor", [first]), "ok")
+
+		second = self.savegame(0, 0, date=2, city="Mine now", mayor="Leo")
+		self.assertEqual(self.server.push("would-be-mayor", [second]), "City already claimed.")
+
+		self.assertEqual(self.server.tile(0, 0)["owner"], harness.hash_user_id("permanent-mayor"))
+
+
+class GodmodeClaimTest(SaveTestCase):
+
+	server_config = {
+		"RULES": {
+			"godmode_filter": False,
+		},
+	}
+
+
+	def test_empty_tile_can_be_claimed(self):
+		"""Guards against `godmode_filter = False` still refusing tiles where the player hasn't established a city."""
+
+		savegame = self.savegame(0, 0, mode=0)
+
+		self.assertEqual(self.server.push("godmode-player", [savegame]), "ok")
+
+		self.assertEqual(self.server.tile(0, 0)["owner"], harness.hash_user_id("godmode-player"))
+
+
+class UnlimitedClaimsTest(SaveTestCase):
+
+	server_config = {
+		"RULES": {
+			"max_region_claims": None,
+		},
+	}
+
+
+	def test_no_claim_limit(self):
+		"""Guards against an empty `max_region_claims` (`None`), which means no limit, limiting how many cities a player can claim in a region."""
+
+		self.assertIsNone(self.server.info["max_region_claims"])
+
+		for x in [0, 4, 8]:
+			self.assertEqual(self.server.push("land-baron", [self.savegame(x, 0, city=f"City {x}", mayor="Mallory")]), "ok")
+			self.assertEqual(self.server.tile(x, 0)["owner"], harness.hash_user_id("land-baron"))
 
 
 class BrokenDatabaseTest(harness.ServerTestCase):
