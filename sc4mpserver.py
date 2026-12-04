@@ -1597,6 +1597,32 @@ class Server(th.Thread):
 						shutil.copy(savegame.filename, os.path.join(region_directory, reset_filename))
 					entry["reset_filename"] = reset_filename
 
+				# Add the date subfile hashes of the tile's backups (and `reset.sc4`), once
+				#  -> A player's game may still have an older savegame of this city, and rewrite it as a neighbour of the city they save
+				#  -> Older servers hashed the date subfile with the bytes read past its end, so the hashes they stored don't match these
+				#  -> Every savegame stored after this adds its own hash, and its backups are copies of it, so this is only needed once
+				#  -> Reading every backup on every startup would be slow on a big server (thousands of tiles, each with up to `max_savegame_backups`)
+				#  -> A backup that can't be read is skipped, since it only adds to the check, and the server must still start
+				if not entry.get("backup_dates_hashed", False):
+					backup_directory = os.path.join(region_directory, "_Backups", coords)
+					backup_filenames = []
+					if os.path.isdir(backup_directory):
+						backup_filenames = sorted(os.listdir(backup_directory))
+					for backup_filename in backup_filenames:
+						if not backup_filename.lower().endswith(".sc4"):
+							continue
+						backup_path = os.path.join(backup_directory, backup_filename)
+						try:
+							with SC4Savegame(backup_path, error_callback=None) as backup:
+								backup_date_subfile_hash = file_md5(backup.decompress_subfile("2990c1e5"))
+						except Exception as e:
+							print(f"[WARNING] Unable to read the date of \"{backup_path}\": {e!r}")
+							continue
+						date_subfile_hashes = entry.setdefault("date_subfile_hashes", [])
+						if backup_date_subfile_hash not in date_subfile_hashes:
+							date_subfile_hashes.append(backup_date_subfile_hash)
+					entry["backup_dates_hashed"] = True
+
 				# Set entry values
 				set_savegame_data(entry, savegame)
 					

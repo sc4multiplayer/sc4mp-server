@@ -245,8 +245,8 @@ class ServerProcess:
 		os.replace(request_path.with_suffix(".tmp"), request_path)	# so the server never finds the file while it's still open here
 
 
-	def restart(self):
-		"""Stops the server cleanly and starts it again with the same files, eg. to check what it keeps across restarts."""
+	def restart(self, while_stopped=None):
+		"""Stops the server cleanly and starts it again with the same files, eg. to check what it keeps across restarts. `while_stopped`, if given, is called while it's stopped, eg. to change its files as an older server would have left them."""
 
 		# The server's threads take up to a tenth of a second to notice it's running, and a server stopped before that never exits
 		time.sleep(0.5)
@@ -255,6 +255,9 @@ class ServerProcess:
 		exit_code = self.wait()
 		if exit_code != 0:
 			raise AssertionError(f"The server stopped with exit code {exit_code}.{self.log_tail()}")
+
+		if while_stopped is not None:
+			while_stopped()
 
 		self.log_file.close()
 		self.info = None	# so `start` waits for the new process to answer

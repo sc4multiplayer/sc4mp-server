@@ -1,5 +1,6 @@
 """Save pushes: what the launcher sends when a player saves a city, and the rules for claiming tiles."""
 
+import json
 import unittest
 
 import harness
@@ -235,6 +236,39 @@ class DateSubfileHashesTest(harness.ServerTestCase):
 		self.assertEqual(len(hashes), sc4mpserver.SC4MP_DATE_SUBFILE_HASHES)
 		self.assertEqual(hashes[0], f"{101:032x}")	# the oldest ones went
 		self.assertNotIn(hashes[-1], [f"{i:032x}" for i in range(sc4mpserver.SC4MP_DATE_SUBFILE_HASHES + 100)])	# the new save's is last
+
+
+	def test_backups_are_recognised_after_upgrade(self):
+		"""
+		Guards against a neighbour copy of an older savegame of a city being taken as a new save, when `region.json` comes from an older server whose date subfile hashes don't match.
+		"""
+
+		x, y = 8, 8
+		backup_directory = self.server.path / "Regions" / harness.DEFAULT_REGION / "_Backups" / f"{x}_{y}"
+		database_path = self.server.path / "Regions" / harness.DEFAULT_REGION / "_Database" / "region.json"
+		savegame_path = self.server.savegame_path(x, y)
+
+		def make_older_server_files():
+
+			# The city was saved since `reset.sc4` was made, so its simulation date is newer
+			harness.make_savegame(backup_directory / "reset.sc4", savegame_path, date=2)
+
+			# A backup that can't be read, which mustn't stop the server from starting
+			(backup_directory / "20200101000000.sc4").write_bytes(b"not a savegame")
+
+			# The tile as an older server left it: hashes that don't match its savegames, and its backups never hashed
+			data = json.loads(database_path.read_text(encoding="utf-8"))
+			data[f"{x}_{y}"]["date_subfile_hashes"] = ["0" * 32]
+			data[f"{x}_{y}"].pop("backup_dates_hashed", None)
+			database_path.write_text(json.dumps(data), encoding="utf-8")
+
+		self.server.restart(while_stopped=make_older_server_files)
+
+		# The game rewrote `reset.sc4` as a neighbour of the city the player saved, without changing its simulation date
+		neighbour_copy = harness.make_savegame(backup_directory / "reset.sc4", self.temporary_directory() / "city.sc4", date=None, city="Neighbour", mayor="Oscar")
+
+		self.assertEqual(self.server.push("old-copy-player", [neighbour_copy]), "Unpause the game, then retry.")
+		self.assertIsNone(self.server.tile(x, y)["owner"])
 
 
 if __name__ == "__main__":
