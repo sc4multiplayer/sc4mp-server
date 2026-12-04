@@ -64,6 +64,8 @@
 				<p><b>chat_motd:</b> a message of the day, shown in chat to players when they join. Leave it empty for no message of the day.</p>
 				<p><b>chat_motd_interval:</b> the interval in minutes to show the message of the day again to everyone online. Set the value to 0 to only show it when players join.</p>
 				<p><b>guest_chat:</b> when this setting is set to "True" and the server has a password, players who join without the password (guests) can chat too. Guests are named "Guest" followed by a few characters of their user ID in chat. Guests can't chat on private servers. Set this to "False" to only let players with the password chat.</p>
+				<p><b>status_interval:</b> launchers tell the server what their player is doing (their mayor name, the region they're in and the city they have open), which other players see in game. This is the least number of seconds between two changes of one player's status that are passed on to the other players, so one player can't flood the others. A change held back is passed on with the player's next status, which their launcher sends every minute or so.</p>
+				<p><b>idle_time:</b> the number of seconds after which a player who has a city open is shown as idle, if their status hasn't changed and they haven't saved that city since. The default is 1200 (20 minutes), a bit more than the launcher's autosave interval.</p>
 			<h3>Backups</h3>
                 <p><b>server_backup_interval:</b> the interval in hours to run server backups.</p>
                 <p><b>backup_server_on_startup:</b> when this setting is set to "True", the server will always backup when starting up. Set this value to "False" if you would like the server to backup only after the backup interval.</p>

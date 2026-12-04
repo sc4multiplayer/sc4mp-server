@@ -47,7 +47,7 @@ Some commands send more data after the response, either as a **length-prefixed J
 
 ### Authentication
 
-`Save`, `Token`, `Subscr` and `Chat` (and, on private servers, `PlgTbl`, `PlgDat`, `RgnTbl` and `RgnDat`) need these request headers:
+`Save`, `Token`, `Subscr`, `Chat` and `Status` (and, on private servers, `PlgTbl`, `PlgDat`, `RgnTbl` and `RgnDat`) need these request headers:
 ```json
 {"version": "<client version>", "user_id": "<uuid>", "password": "<password>"}
 ```
@@ -112,6 +112,7 @@ Retrieves general server information.
   "godmode_filter": <bool>,
   "chat_enabled": <bool>,
   "guest_chat": <bool>,
+  "player_status": <bool>,
   "time": "YYYY-MM-DD HH:MM:SS"
 }
 ```
@@ -286,7 +287,7 @@ Followed by a binary payload of `<size>` bytes.
 ---
 
 ### COMMAND_SUBSCRIBE (`Subscr`)
-Subscribes to the server's events (chat messages, players joining and leaving, and new cities) and keeps the connection open to stream them. Requires the user authentication headers. When the server has a password, players without it can still subscribe as guests if the server allows guest chat.
+Subscribes to the server's events (chat messages, players joining and leaving, new cities, and what players are doing, eg. the city they have open) and keeps the connection open to stream them. Requires the user authentication headers. When the server has a password, players without it can still subscribe as guests if the server allows guest chat.
 
 **Request:**
 ```json
@@ -301,15 +302,17 @@ Followed by a stream of responses on the same connection, each with a list of ev
 ```json
 {"events": [{"event": "<event type>", ...}, ...]}
 ```
-The first events are the recent chat history, each marked `"history": true`, followed by a `welcome` event. The events are:
+The first events are the recent chat history, each marked `"history": true`, followed by a `welcome` event, then a `status_reset` event and a `status` event for each other player who sent their status. The events are:
 ```json
 {"event": "chat", "user_id": "<uuid>", "name": "<mayor name>", "message": "<text>", "time": <seconds since the epoch>, "city": "<city name>", "region": "<region>"}
 {"event": "city_founded", "user_id": "<uuid>", "name": "<mayor name>", "city": "<city name>", "region": "<region>", "coords": [<x>, <y>], "reclaimed": <bool>, "time": <seconds since the epoch>}
 {"event": "user_join", "user_id": "<uuid>", "name": "<mayor name>"}
 {"event": "user_leave", "user_id": "<uuid>", "name": "<mayor name>"}
 {"event": "welcome", "server_name": "<string>", "motd": "<string>"}
+{"event": "status_reset"}
+{"event": "status", "user_id": "<uuid>", "name": "<mayor name>", "region": "<region>", "coords": [<x>, <y>], "visiting": <bool>, "idle": <bool>}
 ```
-`city` and `region` on `chat` events are only sent for players who have saved a city, and `motd` only when the server has a message of the day. `reclaimed` is `true` when a player took over another mayor's city.
+`city` and `region` on `chat` events are only sent for players who have saved a city, and `motd` only when the server has a message of the day. `reclaimed` is `true` when a player took over another mayor's city. A `status` event is sent when a player's status changes (see `Status`). `region` is left out when it isn't known or the player doesn't share it, and `coords`, `visiting` and `idle` when the player has no city open (they closed it, stopped sharing it, or left the server). `status_reset` means the `status` events that follow are everyone's status now.
 
 ---
 
@@ -324,6 +327,32 @@ Sends a chat message to every subscribed player. Requires the user authenticatio
 **Response:**
 ```json
 {"status": "success"}  // or {"error": "<reason>"}, eg. "You're sending messages too quickly. Wait a few seconds."
+```
+
+---
+
+### COMMAND_STATUS (`Status`)
+Tells the server what the player is doing now, each time with the whole status. Launchers send it when it changes, and while subscribed, every minute or so in place of a `Ping`. The other subscribed players get it as a `status` event (see `Subscr`), and it's dropped when the player's subscription ends. Requires the user authentication headers (not as a guest), and the player must be subscribed. Only sent to servers whose info has `"player_status": true`. It's only shown to players: nothing else on the server depends on it.
+
+The status fields are below. A field that's left out isn't known, or there's none, and unknown fields are ignored, so fields can be added later without breaking older launchers or servers.
+- `mayor`: the mayor name the player uses in game. It's only shown for players who haven't saved a city on the server yet, shortened and filtered like names in chat; others are shown with their name in chat, so no one can pass for another mayor.
+- `region`: the region the player is in, one of the server's regions.
+- `coords`: the city the player has open, as its tile (the coordinates of its top-left corner) in `region`.
+
+The server adds to the event:
+- `visiting`: the city belongs to another mayor, whose claim hasn't expired.
+- `idle`: the status hasn't changed, and the city hasn't been saved, for `idle_time` seconds (checked whenever the status comes).
+
+A player's changes are passed on at most every `status_interval` seconds; a change held back is passed on with a later status.
+
+**Request:**
+```json
+{"version": "<client version>", "user_id": "<uuid>", "password": "<password>", "mayor": "<mayor name>", "region": "<region>", "coords": [<x>, <y>]}
+```
+
+**Response:**
+```json
+{"status": "success"}  // or {"error": "<reason>"}, eg. "Invalid city location."
 ```
 
 ---

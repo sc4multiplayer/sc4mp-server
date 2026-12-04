@@ -120,6 +120,8 @@ SC4MP_CONFIG_DEFAULTS = [
 		("chat_motd", ""),		# message of the day, shown in chat to players when they join
 		("chat_motd_interval", 0),	# minutes between showing the message of the day again to everyone online (0 to only show it when players join)
 		("guest_chat", True),		# let players who join without the password chat
+		("status_interval", 5),		# seconds: a player's status (eg. the city they have open) is passed on to the other players at most this often
+		("idle_time", 1200),		# seconds without a change of a player's status or a save of their open city after which they're shown as idle
 	]),
 	("BACKUPS", [
 		("server_backup_interval", 6),
@@ -1013,6 +1015,7 @@ def set_headers(s):
 		godmode_filter=sc4mp_config["RULES"]["godmode_filter"],
 		chat_enabled=sc4mp_config["CHAT"]["chat_enabled"],
 		guest_chat=guest_chat_enabled(),
+		player_status=True,	# so launchers only send `Status` requests (see `res_status`) to servers that know them, since older servers close the connection on requests they don't know
 		time=datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 	)
 
@@ -1771,6 +1774,14 @@ class Server(th.Thread):
 			pass
 		except Exception as e:
 			show_error(f"An error occurred while loading the chat history.\n\n{e}")
+
+		# What each player is doing now (eg. the city they have open), by user ID, so the other players can see who's playing where (see `res_status`)
+		#  -> only shown to players: nothing else on the server depends on it
+		#  -> only kept in memory, since it's only true while the player is connected
+		#  -> changed, listed for players who join and dropped for players who leave under the lock, so none of these can miss another
+		global sc4mp_statuses, sc4mp_statuses_lock
+		sc4mp_statuses = {}
+		sc4mp_statuses_lock = th.Lock()
 
 		# Message of the day, shown again every `chat_motd_interval` minutes
 		if sc4mp_config["CHAT"]["chat_motd"] and sc4mp_config["CHAT"]["chat_motd_interval"]:
@@ -3849,10 +3860,17 @@ class RequestHandler(BaseRequestHandler):
 		if sc4mp_config["CHAT"]["chat_motd"]:
 			welcome['motd'] = str(sc4mp_config["CHAT"]["chat_motd"])
 
-		subscription_id = sc4mp_event_channel.subscribe(
-			self.user_id, events=chat_history + [welcome],
-			context={'name': self.get_chat_name(self.user_id)}	# so other players' chats can say who joined and left
-		)
+		name = self.get_chat_name(self.user_id)	# so other players' chats can say who joined and left
+
+		# Then what the other players are doing: a reset, followed by each one's status
+		#  -> a launcher that subscribes again forgets the players who left meanwhile
+		#  -> under the lock, so a status changed meanwhile is either in the list or sent to the new subscription
+		with sc4mp_statuses_lock:
+			statuses = [{'event': 'status', **kept['status']} for user_id, kept in sc4mp_statuses.items() if user_id != self.user_id]
+			subscription_id = sc4mp_event_channel.subscribe(
+				self.user_id, events=chat_history + [welcome, {'event': 'status_reset'}] + statuses,
+				context={'name': name}
+			)
 
 		try:
 
@@ -3874,6 +3892,138 @@ class RequestHandler(BaseRequestHandler):
 		finally:
 
 			sc4mp_event_channel.unsubscribe(subscription_id)
+
+			# The player's status is only kept while they're connected
+			#  -> not if they still have another subscription (eg. they reconnected before this one was noticed to be closed)
+			#  -> the other players are sent it without a city, so their launchers stop showing one
+			with sc4mp_statuses_lock:
+				if not sc4mp_event_channel.subscribed(self.user_id) and self.user_id in sc4mp_statuses:
+					kept = sc4mp_statuses.pop(self.user_id)
+					sc4mp_event_channel.push('status', {'user_id': self.user_id, 'name': kept['status']['name']})
+
+
+	def res_status(self):
+		"""
+		Keeps what the player is doing now, and tells the other players when it changes, so they can see who's playing
+		where. The launcher sends it whenever it changes, and every minute or so instead of a ping while it's subscribed.
+
+		The headers are the status: the player's `mayor` name, the `region` they're in, and the `coords` of the city they
+		have open. One that's left out isn't known, or there's none (eg. no city is open), and others are ignored, so
+		older and newer launchers both work. It comes from the player's launcher, so it's only shown to the other players:
+		nothing else on the server depends on it. Whether they're visiting another mayor's city, or idle, is worked out
+		here instead.
+		"""
+
+		mayor = self.headers.get('mayor')
+		region = self.headers.get('region')
+		coords = self.headers.get('coords')
+
+		if mayor is not None and not isinstance(mayor, str):
+			self.error("Invalid mayor name.")
+
+		# One of the server's regions, checked against the folders in `Regions`, so the name can't lead anywhere else
+		if region is not None:
+			if not isinstance(region, str) or region not in os.listdir(os.path.join(sc4mp_server_path, "Regions")):
+				self.error("Invalid region.")
+			try:
+				region_width, region_height = get_bitmap_dimensions(os.path.join(sc4mp_server_path, "Regions", region, "config.bmp"))
+			except Exception:
+				self.error("Invalid region.")	# eg. the `Downloads` folder SC4 creates, which isn't a region
+
+		# A tile of that region (each pixel of its `config.bmp` is one tile)
+		if coords is not None:
+			if region is None or not isinstance(coords, list) or len(coords) != 2 or not all(isinstance(value, int) and not isinstance(value, bool) for value in coords):
+				self.error("Invalid city location.")
+			if coords[0] < 0 or coords[1] < 0 or coords[0] >= region_width or coords[1] >= region_height:
+				self.error("Invalid city location.")
+
+		# The server's own name for the player (from the cities they saved), so no one can pass for another mayor
+		#  -> the name the launcher sends is only used by players who haven't saved a city yet, shortened and filtered like names in chat
+		name = None
+		if self.get_mayor_name(self.user_id) is None:
+			name = self.filter_chat(self.clean_chat_text(mayor, SC4MP_CHAT_NAME_MAX_LENGTH))
+		if not name:
+			name = self.get_chat_name(self.user_id)
+
+		status = {'user_id': self.user_id, 'name': name}
+		if region is not None:
+			status['region'] = region
+
+		# The tile's owner and when it was last saved, from the regions export (see `get_tile_entry`)
+		last_saved = None
+		if coords is not None:
+			status['coords'] = coords
+			entry = self.get_tile_entry(region, coords) or {}
+			owner = entry.get("owner")
+			if entry.get("modified"):
+				last_saved = datetime.strptime(entry["modified"], "%Y-%m-%d %H:%M:%S")
+
+			# Visiting: the city belongs to another mayor whose claim hasn't expired (by the same rule as saves)
+			status['visiting'] = owner is not None and owner != self.user_id and last_saved is not None
+			if status['visiting'] and sc4mp_config["RULES"]["claim_duration"] is not None:
+				status['visiting'] = last_saved + timedelta(days=sc4mp_config["RULES"]["claim_duration"]) > datetime.now()
+
+		reported = (mayor, region, coords)
+
+		# Only kept for players who are subscribed, since it's dropped when their subscription ends (see `res_subscribe`)
+		#  -> otherwise a city sent by a launcher that never subscribes would be shown as played forever
+		with sc4mp_statuses_lock:
+
+			subscribed = sc4mp_event_channel.subscribed(self.user_id)
+			if subscribed:
+
+				kept = sc4mp_statuses.get(self.user_id)
+				now = datetime.now()
+
+				# Idle: the status hasn't changed, and the open city hasn't been saved, for `idle_time` seconds
+				#  -> checked each time the launcher sends it, which is every minute or so while the player is connected
+				changed = now
+				if kept is not None and kept['reported'] == reported:
+					changed = kept['changed']
+				if coords is not None:
+					last_active = changed
+					if last_saved is not None and last_saved > last_active:
+						last_active = last_saved
+					status['idle'] = (now - last_active).total_seconds() >= sc4mp_config["CHAT"]["idle_time"]
+
+				# Passed on only when it changed, and at most every `status_interval` seconds, so one player can't flood everyone else with events
+				#  -> a change held back is passed on with a later status, since each one has everything
+				broadcast_status = None
+				broadcast_time = 0
+				if kept is not None:
+					broadcast_status = kept['status']
+					broadcast_time = kept['time']
+				if status != broadcast_status and time.time() - broadcast_time >= sc4mp_config["CHAT"]["status_interval"]:
+					sc4mp_event_channel.push('status', status, exclude=[self.user_id])
+					broadcast_status = status
+					broadcast_time = time.time()
+
+				sc4mp_statuses[self.user_id] = {'status': broadcast_status, 'time': broadcast_time, 'reported': reported, 'changed': changed}
+
+		if not subscribed:
+			self.error("Not subscribed to events.")
+
+		self.respond(status='success')
+
+
+	@staticmethod
+	def get_tile_entry(region, coords):
+		"""
+		Returns the region database's entry for a tile (eg. its owner and when it was last saved), or `None`. It's read
+		from the latest regions export, the copy launchers download (eg. to check who owns the city the game opened), so it
+		never reads `region.json` while the regions manager writes it. The export is made again once a launcher downloads
+		the regions after a save, which the other players' launchers do right away.
+		"""
+
+		path = sc4mp_regions_exports.pin()
+		try:
+			data = load_json(os.path.join(path, region, "_Database", "region.json"))
+		except Exception:
+			return None
+		finally:
+			sc4mp_regions_exports.unpin(path)
+
+		return data.get(f"{coords[0]}_{coords[1]}")
 
 
 	@staticmethod
