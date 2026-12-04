@@ -60,9 +60,7 @@ class ShutdownTest(harness.ServerTestCase):
 
 		# What `--stop` (and `stop.bat`) asks a running server to do
 		login = self.log_in()
-		request_path = self.server.path / "stop.json"
-		request_path.with_suffix(".tmp").write_text("{}")
-		os.replace(request_path.with_suffix(".tmp"), request_path)	# so the server never finds the file while it's still open here
+		self.server.request_stop()
 
 		self.check_clean_stop(*login)
 
