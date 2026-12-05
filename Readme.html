@@ -70,7 +70,9 @@
                 <p><b>max_server_backup_days:</b> the maximum amount of days to keep server backups.</p>
 				<p><b>max_savegame_backups:</b> the maximum amount of backups to keep of one savegame in the region directory backups. Set the value to "None" for no limit.</p>
 			<h3>Updates</h3>
-				<p><b>auto_update:</b> when this setting is set to "True", the server checks for a new release when it starts and every few hours while it runs, and installs it (while it runs, it waits until the server isn't in use first). Set this to "False" to update only when you choose to (with the "--force-update" option). Only the Windows executable updates itself.</p>
+				<p><b>auto_update:</b> when this setting is set to "True", the server checks for a new release when it starts and every "update_check_interval" minutes while it runs, and installs it (while it runs, it waits until the server isn't in use first). Set this to "False" to update only when you choose to (with the "--force-update" option). Only the Windows executable updates itself.</p>
+				<p><b>update_check_interval:</b> the interval in minutes between update checks while the server runs (15 by default, and at least 1). Each check is one request to GitHub, which allows 60 an hour from each IP address, so if you run many servers on one IP address, set a longer interval.</p>
+				<p><b>update_delay:</b> how many hours a new release must have been out before the server installs it (6 by default), so that a release with a problem can be taken down before it reaches running servers. Set it to 0 to install new releases as soon as they're found. The "--force-update" option doesn't wait.</p>
         <!--<h2>Managing your server</h2>
             <h3>Restoring backups</h3>
             <h3>Server logs</h3>
@@ -78,7 +80,7 @@
         <h2>Launch parameters</h2>
             <p><b>"-s [path]" or "--server-path [path]" option:</b> used to specify a custom path to store server data in besides "_SC4MP". Several servers can run from one installation, each with its own server path.</p>
             <p><b>"-t" or "--stop" flag:</b> stops the server running from the server path (Windows only). On Windows, starting a server from a server path that another server is already running from also stops that server first.</p>
-            <p><b>"-k" or "--skip-update" flag:</b> skips the update check at startup. The server still checks for updates every few hours while it runs, unless "auto_update" is set to "False".</p>
+            <p><b>"-k" or "--skip-update" flag:</b> skips the update check at startup. The server still checks for updates every "update_check_interval" minutes while it runs, unless "auto_update" is set to "False".</p>
             <p><b>"-u" or "--force-update" flag:</b> downloads and installs the latest release at startup, even if "auto_update" is set to "False" (Windows only).</p>
             <p><b>"-r [path]" or "--restore [path]" option:</b> restores the files from a backup json file found at the specified path.</p>
             <p><b>"-p" or "--prep" flag:</b> runs the server executable without starting the server.</p>

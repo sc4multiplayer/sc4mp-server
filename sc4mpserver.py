@@ -73,7 +73,6 @@ SC4MP_CHAT_MAX_LENGTH = 500
 SC4MP_CHAT_NAME_MAX_LENGTH = 50	# characters of a mayor name shown in chat
 SC4MP_CHAT_RATE = (5, 5)	# players can send this many chat messages in this many seconds
 SC4MP_STOP_TIMEOUT = 30	# seconds to wait for a running server to stop before ending it by force
-SC4MP_UPDATE_CHECK_INTERVAL = 6 * 3600	# seconds between update checks while the server runs
 SC4MP_UPDATE_IDLE_TIME = 30 * 60	# seconds since the last city was saved before an update is installed
 SC4MP_DATE_SUBFILE_HASHES = 500	# date subfile hashes kept per tile to recognise savegames SC4 only rewrote as a neighbour (one per save, so without a limit `region.json` grows with every autosave)
 
@@ -129,6 +128,8 @@ SC4MP_CONFIG_DEFAULTS = [
 	]),
 	("UPDATES", [
 		("auto_update", True),
+		("update_check_interval", 15),	# minutes between update checks while the server runs
+		("update_delay", 6),	# hours a release must have been out before it's installed
 	])
 ]
 
@@ -1354,6 +1355,15 @@ class Server(th.Thread):
 					# Download the update if the version doesn't match
 					if force_update or unformat_version(latest_release_info["tag_name"]) > unformat_version(SC4MP_VERSION):
 
+						# Only install a release that's been out for `update_delay` hours
+						#  -> servers check often and install on their own, so a broken or unsafe release would otherwise reach them within minutes
+						#  -> this leaves time to take it down first
+						if not force_update:
+							published = datetime.strptime(latest_release_info["published_at"], "%Y-%m-%dT%H:%M:%SZ")	# GitHub gives it in UTC
+							if datetime.utcnow() - published < timedelta(hours=sc4mp_config["UPDATES"]["update_delay"]):
+								print(f"Version {latest_release_info['tag_name']} came out less than {sc4mp_config['UPDATES']['update_delay']} hours ago, so it'll be installed later.")
+								return
+
 						# Only one server running from this executable can install the update (e.g. when several start together); it restarts the others
 						if not acquire_update_lock():
 							print("Another server running from this executable is installing the update.")
@@ -2077,7 +2087,7 @@ class BackupsManager(th.Thread):
 
 
 class UpdatesManager(th.Thread):
-	"""Checks for updates every few hours while the server runs, and installs them once the server isn't in use."""
+	"""Checks for updates every `update_check_interval` minutes while the server runs, and installs them once the server isn't in use."""
 
 
 	def __init__(self):
@@ -2098,7 +2108,11 @@ class UpdatesManager(th.Thread):
 
 			while sc4mp_server_running:
 
-				time.sleep(SC4MP_UPDATE_CHECK_INTERVAL)
+				# At least a minute apart, so a setting of 0 doesn't send GitHub a request on every loop
+				interval = sc4mp_config["UPDATES"]["update_check_interval"]
+				if interval < 1:
+					interval = 1
+				sleep_while_running(interval * 60)
 
 				try:
 
