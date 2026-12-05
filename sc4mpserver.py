@@ -61,6 +61,8 @@ SC4MP_RESOURCES_PATH = "resources"
 SC4MP_TITLE = format_title("SC4MP Server", version=SC4MP_VERSION)
 SC4MP_ICON = os.path.join(SC4MP_RESOURCES_PATH, "icon.ico")
 
+SC4MP_TRANSFER_TIMEOUT = 300	# seconds to wait for a running server to transfer a city (it may be exporting the regions first)
+
 SC4MP_HOST = None
 SC4MP_PORT = None
 
@@ -194,6 +196,12 @@ def main():
 			sc4mp_server_path = args.server_path
 			os.makedirs(sc4mp_server_path, exist_ok=True)
 
+		# --transfer-city argument
+		if args.transfer_city:
+			if not transfer_city(*args.transfer_city, ignore_claim_limit=args.ignore_claim_limit):
+				sys.exit(1)
+			return
+
 		# -r / --restore argument
 		if args.restore:
 			restore(args.restore)
@@ -254,6 +262,10 @@ def parse_args() -> Namespace:
 	parser.add_argument("-s", "--server-path", help="specify server directory relative path")
 
 	parser.add_argument("-t", "--stop", help="terminate the server currently running from the specified server path (Windows-only)", action="store_true")
+
+	parser.add_argument("--transfer-city", help="give the city at a tile to another mayor, by their user ID (or the start of it), on the server running from the specified server path", nargs=4, metavar=("REGION", "X", "Y", "USER_ID"))
+
+	parser.add_argument("--ignore-claim-limit", help="with --transfer-city, give the city even if the new owner has reached max_region_claims", action="store_true")
 
 	parser.add_argument("-k", "--skip-update", help="skip the update check at startup", action="store_true")
 
@@ -411,6 +423,51 @@ def get_stop_request_path():
 	"""The file that asks the server running from `sc4mp_server_path` to stop (see `StopRequestsManager`)."""
 
 	return os.path.join(sc4mp_server_path, "stop.json")
+
+
+def get_city_transfers_path():
+	"""The folder where `transfer_city` asks the server running from `sc4mp_server_path` to transfer a city (see `RegionsManager.check_transfer_requests`)."""
+
+	return os.path.join(sc4mp_server_path, "_Temp", "city_transfers")
+
+
+def transfer_city(region, x, y, user_id, ignore_claim_limit=False):
+	"""Asks the server running from `sc4mp_server_path` to give the city at a tile to another mayor (`--transfer-city`), waits for it and prints the result. Returns whether it was transferred."""
+
+	try:
+		x = int(x)
+		y = int(y)
+	except ValueError:
+		print("[ERROR] The tile's coordinates must be numbers.")
+		return False
+
+	# The running server picks up the request (see `RegionsManager.check_transfer_requests`), then writes the result next to it
+	requests_path = get_city_transfers_path()
+	os.makedirs(requests_path, exist_ok=True)
+	request_id = datetime.now().strftime("%Y%m%d%H%M%S") + "_" + os.urandom(4).hex()
+	request_filename = os.path.join(requests_path, request_id + ".request.json")
+	result_filename = os.path.join(requests_path, request_id + ".result.json")
+	update_json(request_filename, {"region": region, "x": x, "y": y, "user_id": user_id, "ignore_claim_limit": ignore_claim_limit})
+
+	print(f"Waiting for the server running from \"{sc4mp_server_path}\" to give {x}_{y} in \"{region}\" to \"{user_id}\"...")
+	deadline = time.time() + SC4MP_TRANSFER_TIMEOUT
+	while not os.path.exists(result_filename):
+		if time.time() > deadline:
+			if os.path.exists(request_filename):
+				os.unlink(request_filename)
+				print("[ERROR] The server didn't pick up the request. Is it running from this server path?")
+			else:
+				print("[ERROR] The server picked up the request, but didn't finish it in time. Its log says whether the city was transferred.")
+			return False
+		time.sleep(SC4MP_DELAY)
+
+	result = load_json(result_filename).get("result")
+	os.unlink(result_filename)
+	if result != "ok":
+		print(f"[ERROR] {result}")
+		return False
+	print("Transferred.")
+	return True
 
 
 def save_databases():
@@ -2535,6 +2592,12 @@ class RegionsManager(th.Thread):
 
 							# Delete old exports once the requests reading from them are done
 							sc4mp_regions_exports.delete_old()
+
+							# Give cities to other mayors as the host requested
+							try:
+								self.check_transfer_requests()
+							except Exception as e:
+								show_error(e)
 							
 							time.sleep(SC4MP_DELAY)
 
@@ -2547,6 +2610,92 @@ class RegionsManager(th.Thread):
 		except Exception as e:
 
 			fatal_error(e)
+
+
+	def check_transfer_requests(self):
+		"""Transfers the cities `transfer_city` asked for (`_Temp/city_transfers/<id>.request.json`), and writes each result next to its request."""
+
+		requests_path = get_city_transfers_path()
+		if not os.path.isdir(requests_path):
+			return
+
+		for filename in os.listdir(requests_path):
+			if not filename.endswith(".request.json"):
+				continue
+			request_id = filename[:-len(".request.json")]
+			path = os.path.join(requests_path, filename)
+			try:
+				request = load_json(path)
+				os.unlink(path)	# so `transfer_city` knows it was picked up
+				self.transfer_city(request)
+				result = "ok"
+			except ServerException as e:
+				report(f"Unable to transfer a city: {e}", self, "WARNING")
+				result = str(e)
+			except Exception as e:
+				show_error(e)
+				result = "Unexpected server-side error."
+			update_json(os.path.join(requests_path, request_id + ".result.json"), {"result": result})
+
+
+	def transfer_city(self, request):
+		"""Makes another mayor the owner of the city at a tile, with a full claim period, in the region's database, and tells the launchers. The savegame isn't changed: its mayor name changes with the new owner's next save."""
+
+		region = sanitize_directory_name(str(request.get("region", "")))
+		coords = f"{int(request.get('x'))}_{int(request.get('y'))}"
+
+		region_path = os.path.join(sc4mp_server_path, "Regions", region)
+		if not region or not os.path.isdir(region_path):
+			raise ServerException(f"There's no region \"{region}\".")
+
+		data_filename = os.path.join(region_path, "_Database", "region.json")
+		data = self.load_json(data_filename)
+		entry = data.get(coords)
+		if not entry or not entry.get("filename"):
+			raise ServerException(f"There's no city at {coords} in \"{region}\".")
+		if entry.get("locked", False):
+			raise ServerException(f"{coords} in \"{region}\" is locked.")
+
+		# The new owner is a user who has connected to this server, by the ID the server knows them by (as in `region.json` and the log), or the start of it if only one ID starts with it.
+		# Mayor names aren't unique, so they aren't accepted
+		user_id = str(request.get("user_id", "")).lower()
+		if not re.fullmatch(r"[0-9a-f]{8,32}", user_id):
+			raise ServerException("The user ID must be the ID the server knows the mayor by (at least its first 8 characters), eg. from \"region.json\" or the log.")
+		matches = [known_user_id for known_user_id in sc4mp_users_database_manager.keys() if known_user_id.startswith(user_id)]
+		if len(matches) == 0:
+			raise ServerException(f"No user ID starting with \"{user_id}\" has connected to this server.")
+		if len(matches) > 1:
+			raise ServerException(f"More than one user ID starts with \"{user_id}\". Give more of it.")
+		new_owner = matches[0]
+		if (sc4mp_users_database_manager.get(new_owner) or {}).get("ban"):
+			raise ServerException(f"\"{new_owner}\" is banned.")
+		if entry.get("owner") == new_owner:
+			raise ServerException(f"\"{new_owner}\" already owns {coords} in \"{region}\".")
+
+		# The same claim limit as for a save push, unless the host says otherwise
+		if sc4mp_config["RULES"]["max_region_claims"] is not None and not request.get("ignore_claim_limit"):
+			claims = len([other for other in data.values() if other is not None and other.get("owner") == new_owner])
+			if claims >= sc4mp_config["RULES"]["max_region_claims"]:
+				raise ServerException(f"\"{new_owner}\" has reached the claim limit in \"{region}\" ({claims}). Use --ignore-claim-limit to transfer it anyway.")
+
+		previous_owner = entry.get("owner")
+		entry["owner"] = new_owner
+		entry["modified"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+		self.update_json(data_filename, data)
+
+		# So the next regions request exports the new database, and the launchers check the tile again (their copy of the savegame is already the same)
+		self.regions_modified = True
+		x, y = coords.split("_")
+		sc4mp_event_channel.push(
+			'save', {
+				'user_id': new_owner,
+				'region': region,
+				'coords': (int(x), int(y)),
+				'filename': entry['filename']
+			}
+		)
+
+		report(f"Gave {coords} in \"{region}\" from \"{previous_owner}\" to \"{new_owner}\".", self)
 
 
 	def load_json(self, filename):
