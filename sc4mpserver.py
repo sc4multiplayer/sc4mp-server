@@ -1423,6 +1423,19 @@ class Server(th.Thread):
 											download_size_downloaded += len(bytes_read)
 											wfile.write(bytes_read)
 
+								# Check the installer against the SHA-256 GitHub published for it before running it
+								#  -> a download that's broken or incomplete would otherwise be installed over this server
+								#  -> it's an expected failure, so it's logged in one line, and this server keeps running the current version
+								try:
+									check_release_asset_digest(destination, asset)
+								except ValueError as e:
+									print(f"[WARNING] The update wasn't installed: {e}")
+									try:
+										os.unlink("updater.lock")	# so this or another server tries again next time
+									except Exception:
+										pass
+									return False
+
 								# Convert destination to path object
 								destination = Path(destination)
 
