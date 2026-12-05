@@ -39,7 +39,7 @@ from core.config import Config
 from core.database import Database
 from core.dbpf import SC4Savegame
 from core.events import EventChannel
-from core.logging import Logger
+from core.logger import Logger
 from core.networking import ClientSocket, ServerSocket, BaseRequestHandler, \
 	NetworkException, ConnectionClosedException, COMMAND_SUBSCRIBE, COMMAND_CHAT
 from core.util import *
