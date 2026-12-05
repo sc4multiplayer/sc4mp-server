@@ -64,6 +64,12 @@
 				<p><b>chat_motd:</b> a message of the day, shown in chat to players when they join. Leave it empty for no message of the day.</p>
 				<p><b>chat_motd_interval:</b> the interval in minutes to show the message of the day again to everyone online. Set the value to 0 to only show it when players join.</p>
 				<p><b>guest_chat:</b> when this setting is set to "True" and the server has a password, players who join without the password (guests) can chat too. Guests are named "Guest" followed by a few characters of their user ID in chat. Guests can't chat on private servers. Set this to "False" to only let players with the password chat.</p>
+			<h3>Neighbouring cities</h3>
+				<p>When SimCity 4 saves a city, it also changes the savegames of the cities along its edges, but only the saved city is sent to your server. So the server makes those changes itself: a save push can change the pushed city's neighbours too.</p>
+				<p><b>Deals:</b> when a city makes or cancels a deal with a neighbour (eg. selling power or water), the same change is made in the neighbour's savegame. Otherwise a cancelled deal would come back from the neighbour's copy.</p>
+				<p><b>Connections:</b> roads, avenues, highways, rail, light rail, monorail, subways, power lines and water pipes (and the NAM's RHW) that a city built or removed at its border since its last save push are passed on to the neighbour. SimCity 4 builds or removes the neighbour's end the next time that city is loaded, so neighbours see each other's networks.</p>
+				<p>What the server reads from a pushed savegame is checked before it's copied into a neighbour (eg. a deal must look like one a real city makes), and each neighbour's savegame is replaced in one step, so it's never left half written. Before changing it, the server keeps a backup of it in the region's "_Backups" subdirectory, like it does for pushed savegames.</p>
+				<p>Restoring a backup of one city doesn't change its neighbours. They may still have deals with that city, or their end of its roads and other connections, from saves made after that backup, and a neighbour's next save push can give those deals back to the restored city.</p>
 			<h3>Backups</h3>
                 <p><b>server_backup_interval:</b> the interval in hours to run server backups.</p>
                 <p><b>backup_server_on_startup:</b> when this setting is set to "True", the server will always backup when starting up. Set this value to "False" if you would like the server to backup only after the backup interval.</p>
