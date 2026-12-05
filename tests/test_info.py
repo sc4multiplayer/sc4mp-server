@@ -39,6 +39,15 @@ class InfoTest(harness.ServerTestCase):
 			s.ping()	# raises an error if the server doesn't answer
 
 
+	def test_readme_files(self):
+
+		# Each of the server's own folders says what it holds, and whether it's safe to delete
+		for folder in ("_Backups", "_Database", "_Temp"):
+			text = self.server.path.joinpath(folder, "_README.txt").read_text()
+			self.assertIn("This folder holds", text)
+			self.assertIn("safe to delete", text)
+
+
 	def test_time(self):
 
 		# Once the second the server started in has passed, the time it gives has to be later

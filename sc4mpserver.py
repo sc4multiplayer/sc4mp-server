@@ -1217,6 +1217,15 @@ class Server(th.Thread):
 					#report("Failed to create " + directory + " subdirectory.", None, "WARNING")
 					#report('(this may have been printed by error, check your sc4mp_server_path subdirectory)', None, "WARNING")
 
+		# What each folder holds, and whether it's safe to delete (the one in _Temp is written when it's cleared)
+		try:
+			with open(os.path.join(sc4mp_server_path, "_Backups", "_README.txt"), "w") as file:
+				file.write("This folder holds the server's backups. Every few hours (server_backup_interval in serverconfig.ini), the server copies its files here: each .json file lists the files of one backup, and the data folder has the files themselves. Backups older than max_server_backup_days are removed.\n\nIt's safe to delete the whole folder if you don't need the backups, but not single files in it, since several backups share the files in the data folder.")
+			with open(os.path.join(sc4mp_server_path, "_Database", "_README.txt"), "w") as file:
+				file.write("This folder holds the server's records of its players and their launchers, including the login tokens that show the server it's them, and the recent chat messages.\n\nIt's not safe to delete. Without these files, players can lose access to the cities they've claimed on this server.\n\nDon't share these files with anyone. They would let that person log in as the server's players and change their cities.")
+		except Exception as e:
+			show_error(e)
+
 		# Create helper batch files on Windows
 		try:
 
@@ -1646,6 +1655,8 @@ class Server(th.Thread):
 
 		try:
 			purge_directory(os.path.join(sc4mp_server_path, "_Temp"))
+			with open(os.path.join(sc4mp_server_path, "_Temp", "_README.txt"), "w") as file:
+				file.write("This folder holds temporary files, eg. the regions as they're sent to players. The server clears it when it starts.\n\nIt's safe to delete these files, but not while the server is running.")
 		except Exception as e:
 			show_error(e)
 
