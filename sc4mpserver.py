@@ -1015,6 +1015,7 @@ def set_headers(s):
 		godmode_filter=sc4mp_config["RULES"]["godmode_filter"],
 		chat_enabled=sc4mp_config["CHAT"]["chat_enabled"],
 		guest_chat=guest_chat_enabled(),
+		reports_enabled=sc4mp_config["CHAT"]["chat_enabled"],	# players report to the host with "/report <reason>" in chat, so launchers only offer it when this is set
 		time=datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 	)
 
