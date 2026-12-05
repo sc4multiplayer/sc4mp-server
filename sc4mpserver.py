@@ -828,6 +828,18 @@ def sleep_while_running(seconds):
 		time.sleep(SC4MP_DELAY)
 
 
+def is_release_old_enough(published_at, delay):
+	"""
+	Whether a release published at `published_at` (as GitHub's API gives it, in UTC) has been out for `delay` hours, so it can be installed.
+
+	Servers check for updates often and install them on their own, so without this a broken or unsafe release would reach them within
+	minutes. Waiting leaves time to take it down first.
+	"""
+
+	published = datetime.strptime(published_at, "%Y-%m-%dT%H:%M:%SZ")
+	return datetime.utcnow() - published >= timedelta(hours=delay)
+
+
 def report(message, obj=None, msg_type="INFO", ): #TODO do this in the logger to make sure output prints correctly
 	
 	print("[" + msg_type + "] " + message)
@@ -1355,12 +1367,9 @@ class Server(th.Thread):
 					# Download the update if the version doesn't match
 					if force_update or unformat_version(latest_release_info["tag_name"]) > unformat_version(SC4MP_VERSION):
 
-						# Only install a release that's been out for `update_delay` hours
-						#  -> servers check often and install on their own, so a broken or unsafe release would otherwise reach them within minutes
-						#  -> this leaves time to take it down first
+						# Only install a release that's been out for `update_delay` hours (see `is_release_old_enough`)
 						if not force_update:
-							published = datetime.strptime(latest_release_info["published_at"], "%Y-%m-%dT%H:%M:%SZ")	# GitHub gives it in UTC
-							if datetime.utcnow() - published < timedelta(hours=sc4mp_config["UPDATES"]["update_delay"]):
+							if not is_release_old_enough(latest_release_info["published_at"], sc4mp_config["UPDATES"]["update_delay"]):
 								print(f"Version {latest_release_info['tag_name']} came out less than {sc4mp_config['UPDATES']['update_delay']} hours ago, so it'll be installed later.")
 								return
 
