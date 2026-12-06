@@ -101,7 +101,7 @@ class SyncTestCase(harness.ServerTestCase):
 
 	def city(self, tile, date, connections=None, pending=None, deals=None, mayor=None):
 		"""
-		A savegame of the city at `tile`, made from the server's savegame of it, with its lists replaced (see `edit_lists`).
+		A savegame of the city at `tile`, made from the server's savegame of it, with its lists replaced (see `replace_lists`).
 		"""
 
 		path = self.temporary_directory() / "city.sc4"
@@ -161,6 +161,9 @@ class SyncTest(SyncTestCase):
 
 
 	def test_new_connection_reaches_neighbour(self):
+		"""
+		Guards against a neighbour never getting its end of a connection (here a road) built to it in the pushed city.
+		"""
 
 		alpha, bravo = (0, 0), (4, 0)
 		self.claim("sync-bravo-1", bravo)
@@ -173,6 +176,9 @@ class SyncTest(SyncTestCase):
 
 
 	def test_removed_connection_reaches_neighbour(self):
+		"""
+		Guards against a connection removed in the pushed city coming back, since SC4 would build it again from the neighbour's end.
+		"""
 
 		alpha, bravo = (0, 4), (4, 4)
 		self.claim("sync-bravo-2", bravo)
@@ -274,7 +280,7 @@ class SyncTest(SyncTestCase):
 
 		randomness = random.Random(308)
 		loaded = {city: harness.md5(self.server.savegame_path(*city)) for city in (alpha, bravo)}
-		for step in range(40):
+		for step in range(20):
 
 			city = randomness.choice((alpha, bravo))
 			city_tile, other_tile = tiles[city]

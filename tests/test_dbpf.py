@@ -84,6 +84,9 @@ class DBPFTest(unittest.TestCase):
 
 
 	def test_region_view_is_read(self):
+		"""
+		Guards against the region view of a real savegame, which every push and neighbour sync reads, being misread or only partly read.
+		"""
 
 		for path in self.savegames:
 			with open_savegame(path) as savegame:
@@ -205,6 +208,9 @@ class DBPFTest(unittest.TestCase):
 
 
 	def test_other_files_are_refused(self):
+		"""
+		Guards against a file that isn't a savegame (here a zip file) being read as one.
+		"""
 
 		path = self.directory / "not-a-savegame.sc4"
 		path.write_bytes(b"PK\x03\x04" + bytes(200))
