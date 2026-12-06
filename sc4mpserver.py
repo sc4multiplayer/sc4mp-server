@@ -155,6 +155,7 @@ sc4mp_request_threads_lock = th.Lock()	# the count is changed by the accept loop
 
 sc4mp_system_tray_icon_manager = None
 sc4mp_last_save = None
+sc4mp_invalid_savegames = []	# paths of savegames skipped at startup since they can't be read, which aren't exported
 
 
 # Functions
@@ -651,24 +652,27 @@ def export(export_type):
 					update_database = False
 					for entry in data.values():
 						if entry is not None:
-							filename = entry.get("filename", None)
-							if filename is not None:
-								filename = os.path.join(target, region, filename)
-								if not os.path.exists(filename):
-									print(f"[WARNING] Savegame at \"{filename}\" is missing!")
-									reset_filename = entry.get("reset_filename", None)
-									if reset_filename is not None:
-										reset_filename = os.path.join(target, region, reset_filename)
-										if os.path.exists(reset_filename):
-											print(f"[WARNING] - replacing with \"{reset_filename}\"...")
-											shutil.copy(reset_filename, filename)
+							try:
+								filename = entry.get("filename", None)
+								if filename is not None:
+									filename = os.path.join(target, region, filename)
+									if not os.path.exists(filename):
+										print(f"[WARNING] Savegame at \"{filename}\" is missing!")
+										reset_filename = entry.get("reset_filename", None)
+										if reset_filename is not None:
+											reset_filename = os.path.join(target, region, reset_filename)
+											if os.path.exists(reset_filename):
+												print(f"[WARNING] - replacing with \"{reset_filename}\"...")
+												shutil.copy(reset_filename, filename)
+											else:
+												print(f"[WARNING] - cannot replace with \"{reset_filename}\", since the file does not exist.")
 										else:
-											print(f"[WARNING] - cannot replace with \"{reset_filename}\", since the file does not exist.")
-									else:
-										entry["filename"] = None
-									print("[WARNING] - resetting claim...")
-									entry["owner"] = None
-									update_database = True
+											entry["filename"] = None
+										print("[WARNING] - resetting claim...")
+										entry["owner"] = None
+										update_database = True
+							except Exception as e:
+								show_error(e)	# carry on with the other savegames
 					if update_database:
 						update_json(data_filename, data)
 	except Exception as e:
@@ -701,8 +705,12 @@ def export(export_type):
 				pass	# eg. a new file, or links aren't supported, so it's copied
 		return shutil.copy2(source, destination_file)
 
+	# Don't export backups, or savegames skipped at startup since they can't be read
+	def ignore(directory, names):
+		return [name for name in names if name == "_Backups" or os.path.normpath(os.path.join(directory, name)) in sc4mp_invalid_savegames]
+
 	try:
-		shutil.copytree(target, destination, ignore=shutil.ignore_patterns('_Backups'), copy_function=copy_file) #, '_Database'))	
+		shutil.copytree(target, destination, ignore=ignore, copy_function=copy_file) #, '_Database'))	
 	except Exception:
 		shutil.rmtree(destination, ignore_errors=True)	# so an export that keeps failing doesn't leave a new folder each time it's retried
 		raise
@@ -1559,10 +1567,20 @@ class Server(th.Thread):
 				if (os.path.isfile(path) and path[-4:] == ".sc4"):
 					savegame_paths.append(path)
 
-			# Open savegames as DBPF objects
+			# Open savegames as DBPF objects (skipping savegames that can't be read, so they don't stop the server from starting)
 			savegames: list[SC4Savegame] = []
 			for savegame_path in savegame_paths:
-				savegames.append(SC4Savegame(savegame_path, error_callback=show_error))
+				savegame = None
+				try:
+					savegame = SC4Savegame(savegame_path, error_callback=show_error)
+					savegame.get_SC4ReadRegionalCity()
+					set_savegame_data({}, savegame)
+					savegames.append(savegame)
+				except Exception as e:
+					print(f"[WARNING] Skipping invalid savegame at \"{savegame_path}\": {e!r}")
+					sc4mp_invalid_savegames.append(os.path.normpath(savegame_path))
+					if savegame is not None:
+						savegame.close()
 
 			# Get the region subfile of each DBPF object and update the database
 			for savegame in savegames:
@@ -2403,6 +2421,10 @@ class RegionsManager(th.Thread):
 										new_filename = new_filename_oldscheme
 										destination = os.path.join(destination_directory, new_filename)
 										self.store_file(filename, destination)
+
+									# Export the savegame again if it replaced one skipped at startup
+									if os.path.normpath(destination) in sc4mp_invalid_savegames:
+										sc4mp_invalid_savegames.remove(os.path.normpath(destination))
 
 									# Whether the new file has another name than the previous one (eg. the city was renamed), so both are on disk for now
 									renamed = previous_filename is None or os.path.normcase(previous_filename) != os.path.normcase(new_filename)
