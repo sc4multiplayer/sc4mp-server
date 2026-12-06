@@ -180,6 +180,10 @@ class DBPF:
 				if cc >= 252:
 					break
 
+				# A control char of 252 or more ends the data, so what's after it (eg. the next subfile) isn't read
+				if cc >= 252:
+					break
+
 		except Exception:
 
 			if self.show_error is not None:
