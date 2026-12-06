@@ -154,6 +154,113 @@ class SyncTestCase(harness.ServerTestCase):
 		self.assertEqual(self.server.push(user, [self.city(tile, 1, connections=[], pending=[], deals=[])]), "ok")
 
 
+class ConcurrentPushTest(SyncTestCase):
+	"""
+	Players pushing neighbouring cities at the same moment. Each push reads and writes the region database and the neighbours'
+	savegames, so the server stores them one after another (see `RegionsManager`), and nothing one of them changes is lost.
+	"""
+
+
+	def test_neighbours_pushed_at_the_same_moment(self):
+		"""
+		Two mayors save neighbouring cities at the same moment, from the server's savegames: Alpha sells power to Bravo, and Bravo
+		builds a road to Alpha. Whichever is stored first, both are, and each city gets what the other did.
+		"""
+
+		alpha, bravo = (0, 0), (4, 0)
+		alpha_tile, bravo_tile = (3, 1), (4, 1)
+		self.claim("together-alpha", alpha)
+		self.claim("together-bravo", bravo)
+		alpha_base = harness.md5(self.server.savegame_path(*alpha))
+		bravo_base = harness.md5(self.server.savegame_path(*bravo))
+
+		sell = deal_record(SELL_POWER, bravo_tile, alpha_tile)
+		alpha_push = self.city(alpha, 2, connections=[(POWER, CITY_CELLS, 100)], pending=[], deals=[sell])
+		bravo_push = self.city(bravo, 2, connections=[(ROAD, -1, 110)], pending=[], deals=[])
+		results = harness.at_once(
+			lambda: self.server.push("together-alpha", [alpha_push], base_hashcodes=[alpha_base]),
+			lambda: self.server.push("together-bravo", [bravo_push], base_hashcodes=[bravo_base]),
+		)
+		self.assertEqual(results, ["ok", "ok"])
+
+		self.assertEqual(self.deals_between(alpha, bravo), {SELL_POWER})
+		self.assertEqual(self.deals_between(bravo, alpha), {BUY_POWER})
+		self.assertIn((ROAD, CITY_CELLS, 110, 1), self.pending(alpha))
+		self.assertIn((POWER, -1, 100, 1), self.pending(bravo))
+		self.check_region_database({alpha: "together-alpha", bravo: "together-bravo"})
+
+
+	def test_burst_of_pushes_and_neighbour_syncs(self):
+		"""
+		The mayors of a row of cities claim them and save them again and again, all at the same moment, each time making and
+		cancelling deals with both neighbours. By the time a push is stored, the neighbours may have changed the city since it was
+		made. Every push goes through, each pair of neighbours agrees on its deals, every city has its mayor's last save, and the
+		region database matches the savegames.
+		"""
+
+		cities = [(0, 8), (4, 8), (8, 8), (12, 8)]
+		users = {city: f"burst-{city[0]}" for city in cities}
+		randomness = random.Random(452)
+
+		for date in range(1, 4):
+
+			# Every mayor makes their push from the server's savegame, before any of them is sent
+			pushes = []
+			for index, city in enumerate(cities):
+				connections = []
+				deals = []
+				for neighbour in cities[index - 1:index] + cities[index + 1:index + 2]:
+					east = neighbour[0] > city[0]
+					edge_x = -1
+					city_x, neighbour_x = city[0], city[0] - 1
+					if east:
+						edge_x = CITY_CELLS
+						city_x, neighbour_x = city[0] + 3, city[0] + 4
+					connections.append((POWER, edge_x, 60 + min(city[0], neighbour[0])))
+					for deal_type in randomness.sample([BUY_POWER, SELL_WATER], randomness.randint(0, 2)):
+						deals.append(deal_record(deal_type, (neighbour_x, 9), (city_x, 9)))
+				base = harness.md5(self.server.savegame_path(*city))
+				push = self.city(city, date, connections=connections, pending=[], deals=deals)
+				pushes.append(lambda city=city, push=push, base=base: self.server.push(users[city], [push], base_hashcodes=[base]))
+
+			with self.subTest(date=date):
+				self.assertEqual(harness.at_once(*pushes), ["ok"] * len(cities))
+
+		for city, neighbour in zip(cities, cities[1:]):
+			self.assertEqual(self.deals_between(city, neighbour), {OPPOSITES[deal_type] for deal_type in self.deals_between(neighbour, city)})
+		for city in cities:
+			self.assertEqual(self.date(city), 3)
+		self.check_region_database(users)
+
+
+	def date(self, tile):
+		"""
+		The simulation date of the server's savegame of the city at `tile`, as `harness.make_savegame` writes it.
+		"""
+
+		with contextlib.redirect_stdout(io.StringIO()):
+			with SC4Savegame(str(self.server.savegame_path(*tile)), error_callback=None) as savegame:
+				return struct.unpack("<L", savegame.decompress_subfile(harness.DATE_SUBFILE).read()[-4:])[0]
+
+
+	def check_region_database(self, users):
+		"""
+		Checks that each city in `users` (by tile) is its mayor's, and that the region database lists every savegame of the region
+		with the md5 it has on disk, and no other.
+		"""
+
+		database = self.server.region_database()
+		for tile, user in users.items():
+			self.assertEqual(database[f"{tile[0]}_{tile[1]}"]["owner"], harness.hash_user_id(user))
+
+		listed = {}
+		for entry in database.values():
+			if entry and entry.get("filename"):
+				listed[entry["filename"]] = entry["hashcode"]
+		on_disk = {path.name: harness.md5(path) for path in (self.server.path / "Regions" / harness.DEFAULT_REGION).glob("*.sc4")}
+		self.assertEqual(on_disk, listed)
+
+
 class SyncTest(SyncTestCase):
 	"""
 	Each test uses its own pair of cities side by side, so they don't affect each other.
