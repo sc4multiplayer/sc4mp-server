@@ -28,6 +28,70 @@
 				<p>You may also use an application such as <a href="https://www.radmin-vpn.com/">Radmin VPN</a>, which will allow players over the internet to connect to your server as if it were over the LAN. This is a great option if you cannot port forward on your router.</p>
 			<h3>Sharing your server</h3>
                 <p>To share your server with players over the internet, you can provide them your <a href="https://whatismyipaddress.com/">public IP address</a> and the port on which your server is running (the default is 7240). If your server is password-protected, you must also provide them the password for them to be able to join.</p>
+        <h2>Running with Docker</h2>
+            <p>The server can also run as a <a href="https://www.docker.com/">Docker</a> container on Linux. An image is published to "ghcr.io/sc4multiplayer/sc4mp-server" for each release. To start a server that keeps its data in a volume named "sc4mp":</p>
+				<pre>docker run -d --name sc4mp --restart unless-stopped \
+  -p 7240:7240 -v sc4mp:/data -e SC4MP_INFO_SERVER_NAME="My Server" \
+  ghcr.io/sc4multiplayer/sc4mp-server</pre>
+            <p>The "/data" volume is the server's directory (the "_SC4MP" subdirectory of a Windows install): "serverconfig.ini", plugins, regions, databases, backups and the log. The server creates its server_id the first time it starts and saves it there, so keep the volume when you update or recreate the container. Players lose their claims if the server_id changes. Add plugins and regions while the server is stopped (eg. "docker stop sc4mp", "docker cp MyRegion sc4mp:/data/Regions/" and "docker start sc4mp").</p>
+            <p>Publish the same port number outside and inside the container (eg. "-p 7241:7241 -e SC4MP_NETWORK_PORT=7241"), since the server tells the server list its own port. The server is named "SC4MP Server" unless you set SC4MP_INFO_SERVER_NAME (the image sets that variable, so change the name with it rather than in "serverconfig.ini"), and it is listed in the server browser unless you set SC4MP_NETWORK_DISCOVERABLE to "false". The container uses UTC unless you set TZ (eg. "-e TZ=America/New_York").</p>
+            <p>The server runs as user ID 1000 and group ID 1000. When the container starts, it gives them any files in "/data" that belong to another user, such as files added with "docker cp" or a folder on the host that Docker created, so the server can write to them. To keep a folder on the host (eg. "-v ./data:/data") owned by your own user instead, run the container as that user with "--user"; the folder must then be writable by that user. The container's health check pings the server every 30 seconds without adding to the log.</p>
+            <p>With Docker Compose, for example a private server with a password:</p>
+				<pre>services:
+  sc4mp-server:
+    image: ghcr.io/sc4multiplayer/sc4mp-server
+    ports:
+      - "7240:7240"
+    volumes:
+      - sc4mp:/data
+    environment:
+      SC4MP_INFO_SERVER_NAME: "My Private Server"
+      SC4MP_NETWORK_DISCOVERABLE: "false"
+      SC4MP_SECURITY_PASSWORD_ENABLED: "true"
+      SC4MP_SECURITY_PASSWORD: "change-me"
+    stop_grace_period: 1m
+    restart: unless-stopped
+
+volumes:
+  sc4mp:</pre>
+            <p><b>Stopping:</b> "docker stop sc4mp" stops the server the same way as Ctrl+C: it finishes the requests it's handling and exits, usually within a second. Docker kills it after 10 seconds; to give it longer, use "docker stop -t 60 sc4mp" ("stop_grace_period" in Compose).</p>
+            <p><b>Updating:</b> the server's own updater isn't used in the container. Pull the new image ("docker pull ghcr.io/sc4multiplayer/sc4mp-server"), then stop and remove the container and start it again with the same command and volume ("docker compose pull" and "docker compose up -d" with Compose).</p>
+            <p><b>Settings from environment variables:</b> any setting in "serverconfig.ini" can be given as an environment variable named SC4MP_&lt;SECTION&gt;_&lt;SETTING&gt;, in Docker or not. Environment variables take priority over the configuration file and are not written to it, so a password given this way stays out of the file. On/off settings accept "true"/"false", "yes"/"no", "on"/"off" and "1"/"0", and "none" sets a setting to "None". An invalid value is logged and the value from the file is used instead.</p>
+				<table>
+					<tr><th>Variable</th><th>Setting</th></tr>
+					<tr><td>SC4MP_NETWORK_HOST</td><td>[NETWORK] host</td></tr>
+					<tr><td>SC4MP_NETWORK_PORT</td><td>[NETWORK] port</td></tr>
+					<tr><td>SC4MP_NETWORK_DISCOVERABLE</td><td>[NETWORK] discoverable</td></tr>
+					<tr><td>SC4MP_NETWORK_DOMAIN</td><td>[NETWORK] domain</td></tr>
+					<tr><td>SC4MP_INFO_SERVER_ID</td><td>[INFO] server_id</td></tr>
+					<tr><td>SC4MP_INFO_SERVER_NAME</td><td>[INFO] server_name</td></tr>
+					<tr><td>SC4MP_INFO_SERVER_DESCRIPTION</td><td>[INFO] server_description</td></tr>
+					<tr><td>SC4MP_INFO_SERVER_URL</td><td>[INFO] server_url</td></tr>
+					<tr><td>SC4MP_SECURITY_PRIVATE</td><td>[SECURITY] private</td></tr>
+					<tr><td>SC4MP_SECURITY_PASSWORD_ENABLED</td><td>[SECURITY] password_enabled</td></tr>
+					<tr><td>SC4MP_SECURITY_PASSWORD</td><td>[SECURITY] password</td></tr>
+					<tr><td>SC4MP_SECURITY_MAX_IP_USERS</td><td>[SECURITY] max_ip_users</td></tr>
+					<tr><td>SC4MP_RULES_CLAIM_DURATION</td><td>[RULES] claim_duration</td></tr>
+					<tr><td>SC4MP_RULES_MAX_REGION_CLAIMS</td><td>[RULES] max_region_claims</td></tr>
+					<tr><td>SC4MP_RULES_GODMODE_FILTER</td><td>[RULES] godmode_filter</td></tr>
+					<tr><td>SC4MP_RULES_USER_PLUGINS</td><td>[RULES] user_plugins</td></tr>
+					<tr><td>SC4MP_PERFORMANCE_REQUEST_LIMIT</td><td>[PERFORMANCE] request_limit</td></tr>
+					<tr><td>SC4MP_PERFORMANCE_MAX_REQUEST_THREADS</td><td>[PERFORMANCE] max_request_threads</td></tr>
+					<tr><td>SC4MP_PERFORMANCE_CONNECTION_TIMEOUT</td><td>[PERFORMANCE] connection_timeout</td></tr>
+					<tr><td>SC4MP_PERFORMANCE_FILETABLE_UPDATE_INTERVAL</td><td>[PERFORMANCE] filetable_update_interval</td></tr>
+					<tr><td>SC4MP_CHAT_CHAT_ENABLED</td><td>[CHAT] chat_enabled</td></tr>
+					<tr><td>SC4MP_CHAT_CHAT_HISTORY</td><td>[CHAT] chat_history</td></tr>
+					<tr><td>SC4MP_CHAT_CHAT_FILTER</td><td>[CHAT] chat_filter</td></tr>
+					<tr><td>SC4MP_CHAT_CHAT_MOTD</td><td>[CHAT] chat_motd</td></tr>
+					<tr><td>SC4MP_CHAT_CHAT_MOTD_INTERVAL</td><td>[CHAT] chat_motd_interval</td></tr>
+					<tr><td>SC4MP_CHAT_GUEST_CHAT</td><td>[CHAT] guest_chat</td></tr>
+					<tr><td>SC4MP_BACKUPS_SERVER_BACKUP_INTERVAL</td><td>[BACKUPS] server_backup_interval</td></tr>
+					<tr><td>SC4MP_BACKUPS_BACKUP_SERVER_ON_STARTUP</td><td>[BACKUPS] backup_server_on_startup</td></tr>
+					<tr><td>SC4MP_BACKUPS_MAX_SERVER_BACKUP_DAYS</td><td>[BACKUPS] max_server_backup_days</td></tr>
+					<tr><td>SC4MP_BACKUPS_MAX_SAVEGAME_BACKUPS</td><td>[BACKUPS] max_savegame_backups</td></tr>
+					<tr><td>SC4MP_UPDATES_AUTO_UPDATE</td><td>[UPDATES] auto_update</td></tr>
+					<tr><td>SC4MP_UI_ENABLED</td><td>[UI] enabled</td></tr>
+				</table>
         <h2>Configuring your server</h2>
             <p>A configuration file named "serverconfig.ini" can be found in the "_SC4MP" subdirectory of your installation directory. Edit the settings contained in this file to configure your server.</p>
             <p>Any setting can be reset to its default value by deleting its entire line from the configuration file. The default value will then be restored the next time starting your server.</p>

@@ -7,7 +7,102 @@ A multiplayer gameserver for the PC videogame [SimCity 4](https://en.wikipedia.o
 
 Download and run the installer from the [latest release](https://github.com/sc4multiplayer/sc4mp-server/releases/latest).
 
-Alternatively, use the [SC4MP Server Dockerizer](https://github.com/andreRBarata/sc4mp-server-docker) by [andreRBarata](https://github.com/andreRBarata) and deploy your server as a [Docker](https://www.docker.com/) container.
+Alternatively, run the server as a [Docker](https://www.docker.com/) container (see [Running with Docker](#running-with-docker)).
+
+
+# Running with Docker
+
+An image is published to `ghcr.io/sc4multiplayer/sc4mp-server` for each release, for `linux/amd64` and `linux/arm64`:
+
+```sh
+docker run -d --name sc4mp --restart unless-stopped -p 7240:7240 -v sc4mp:/data -e SC4MP_INFO_SERVER_NAME="My Server" ghcr.io/sc4multiplayer/sc4mp-server
+```
+
+The image is tagged with each release's version (its git tag without the `v`), with its major and minor version, and with `latest`. A pre-release only gets its version tag. The `edge` tag is built from the `feature` branch, for testing.
+
+- **Data:** the server directory (`serverconfig.ini`, plugins, regions, databases, backups and the log) is the `/data` volume. Add plugins and regions there while the server is stopped, as with any server (e.g. `docker stop sc4mp`, `docker cp MyRegion sc4mp:/data/Regions/` and `docker start sc4mp`).
+- **Port:** port `7240` must be reachable from the internet for players to connect. If you change the port, publish the same port number outside and inside the container (e.g. `-p 7241:7241 -e SC4MP_NETWORK_PORT=7241`), because the server tells the server list its own port.
+- **Name and server list:** the container's server is named "SC4MP Server" unless you set `SC4MP_INFO_SERVER_NAME`. The image sets that variable, so change the name with it rather than in `serverconfig.ini`. Like any server, it is listed in the launcher's server browser (`discoverable`) unless you set `SC4MP_NETWORK_DISCOVERABLE=false`.
+- **Server ID:** the server creates its `server_id` the first time it starts and saves it in `/data/serverconfig.ini`, so it stays the same when the container is recreated. Keep the volume: a new `server_id` means players lose their claims. To move a server from another install (or from the old community image), copy its `serverconfig.ini` and folders into the volume, or set `SC4MP_INFO_SERVER_ID` to its old ID.
+- **User:** the server runs as user ID 1000 and group ID 1000. When the container starts, it gives them any files in `/data` that belong to another user, such as files added with `docker cp` or a folder on the host that Docker created, so the server can write to them. To keep a folder on the host (e.g. `-v ./data:/data`) owned by your own user instead, run the container as that user with `--user "$(id -u):$(id -g)"` (`user:` in compose); the container then changes nothing, so the folder must be writable by that user.
+- **Time zone:** the container uses UTC unless you set `TZ` (e.g. `-e TZ=America/New_York`). Claim and chat times use the server's time zone.
+- **Health:** the container's health check pings the server every 30 seconds (pings aren't logged); `docker ps` shows `healthy` once it's listening.
+- **Shared address:** where all players reach the container from one address (eg. Docker Desktop, or rootless Docker), the `max_ip_users` and `request_limit` limits count them together.
+
+To stop the server, use `docker stop sc4mp`. The server finishes the requests it's handling and exits, usually within a second. Docker kills it if it takes longer than 10 seconds; to give it longer, use `docker stop -t 60 sc4mp` (`stop_grace_period: 1m` in compose). `docker logs sc4mp` should end with `Shutting down...`.
+
+To update, pull the new image and recreate the container on the same volume. The server's own updater and system tray icon are not used in the container.
+
+```sh
+docker pull ghcr.io/sc4multiplayer/sc4mp-server
+docker stop sc4mp
+docker rm sc4mp
+docker run -d --name sc4mp --restart unless-stopped -p 7240:7240 -v sc4mp:/data -e SC4MP_INFO_SERVER_NAME="My Server" ghcr.io/sc4multiplayer/sc4mp-server
+```
+
+With [Docker Compose](https://docs.docker.com/compose/), for example a private server with a password (`docker compose pull && docker compose up -d` to update):
+
+```yaml
+services:
+  sc4mp-server:
+    image: ghcr.io/sc4multiplayer/sc4mp-server
+    ports:
+      - "7240:7240"
+    volumes:
+      - sc4mp:/data
+    environment:
+      SC4MP_INFO_SERVER_NAME: "My Private Server"
+      SC4MP_NETWORK_DISCOVERABLE: "false"
+      SC4MP_SECURITY_PASSWORD_ENABLED: "true"
+      SC4MP_SECURITY_PASSWORD: "change-me"
+      TZ: "America/New_York"
+    stop_grace_period: 1m
+    restart: unless-stopped
+
+volumes:
+  sc4mp:
+```
+
+To build the image yourself instead, use the included `Dockerfile` and `docker-compose.yml` (which keeps the data in `./data`): `mkdir data && docker compose up -d --build`.
+
+## Settings from environment variables
+
+Any option in `serverconfig.ini` can be set with an environment variable named `SC4MP_<SECTION>_<OPTION>`, in Docker or not. Environment variables take priority over `serverconfig.ini` and are not written to it, so a password given this way stays out of the file. On/off options accept `true`/`false`, `yes`/`no`, `on`/`off` and `1`/`0` (in any case), and `none` sets an option to "None". An invalid value is logged and the value from `serverconfig.ini` is used instead. The options are described in `Readme.html`.
+
+| Variable | Config option |
+|----------|---------------|
+| `SC4MP_NETWORK_HOST` | `[NETWORK] host` |
+| `SC4MP_NETWORK_PORT` | `[NETWORK] port` |
+| `SC4MP_NETWORK_DISCOVERABLE` | `[NETWORK] discoverable` |
+| `SC4MP_NETWORK_DOMAIN` | `[NETWORK] domain` |
+| `SC4MP_INFO_SERVER_ID` | `[INFO] server_id` |
+| `SC4MP_INFO_SERVER_NAME` | `[INFO] server_name` (the image sets it to "SC4MP Server") |
+| `SC4MP_INFO_SERVER_DESCRIPTION` | `[INFO] server_description` |
+| `SC4MP_INFO_SERVER_URL` | `[INFO] server_url` |
+| `SC4MP_SECURITY_PRIVATE` | `[SECURITY] private` |
+| `SC4MP_SECURITY_PASSWORD_ENABLED` | `[SECURITY] password_enabled` |
+| `SC4MP_SECURITY_PASSWORD` | `[SECURITY] password` |
+| `SC4MP_SECURITY_MAX_IP_USERS` | `[SECURITY] max_ip_users` |
+| `SC4MP_RULES_CLAIM_DURATION` | `[RULES] claim_duration` |
+| `SC4MP_RULES_MAX_REGION_CLAIMS` | `[RULES] max_region_claims` |
+| `SC4MP_RULES_GODMODE_FILTER` | `[RULES] godmode_filter` |
+| `SC4MP_RULES_USER_PLUGINS` | `[RULES] user_plugins` |
+| `SC4MP_PERFORMANCE_REQUEST_LIMIT` | `[PERFORMANCE] request_limit` |
+| `SC4MP_PERFORMANCE_MAX_REQUEST_THREADS` | `[PERFORMANCE] max_request_threads` |
+| `SC4MP_PERFORMANCE_CONNECTION_TIMEOUT` | `[PERFORMANCE] connection_timeout` |
+| `SC4MP_PERFORMANCE_FILETABLE_UPDATE_INTERVAL` | `[PERFORMANCE] filetable_update_interval` |
+| `SC4MP_CHAT_CHAT_ENABLED` | `[CHAT] chat_enabled` |
+| `SC4MP_CHAT_CHAT_HISTORY` | `[CHAT] chat_history` |
+| `SC4MP_CHAT_CHAT_FILTER` | `[CHAT] chat_filter` |
+| `SC4MP_CHAT_CHAT_MOTD` | `[CHAT] chat_motd` |
+| `SC4MP_CHAT_CHAT_MOTD_INTERVAL` | `[CHAT] chat_motd_interval` |
+| `SC4MP_CHAT_GUEST_CHAT` | `[CHAT] guest_chat` |
+| `SC4MP_BACKUPS_SERVER_BACKUP_INTERVAL` | `[BACKUPS] server_backup_interval` |
+| `SC4MP_BACKUPS_BACKUP_SERVER_ON_STARTUP` | `[BACKUPS] backup_server_on_startup` |
+| `SC4MP_BACKUPS_MAX_SERVER_BACKUP_DAYS` | `[BACKUPS] max_server_backup_days` |
+| `SC4MP_BACKUPS_MAX_SAVEGAME_BACKUPS` | `[BACKUPS] max_savegame_backups` |
+| `SC4MP_UPDATES_AUTO_UPDATE` | `[UPDATES] auto_update` (only the Windows executable updates itself) |
+| `SC4MP_UI_ENABLED` | `[UI] enabled` (Windows executable only) |
 
 
 # Usage
