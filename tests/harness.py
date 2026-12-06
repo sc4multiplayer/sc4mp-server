@@ -15,6 +15,7 @@ The server that's started is the one in this repository if it has `sc4mpserver.p
 """
 
 import atexit
+import concurrent.futures
 import contextlib
 import hashlib
 import io
@@ -27,6 +28,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -89,6 +91,21 @@ def wait_for(condition, timeout=20, interval=0.05):
 		if time.time() >= deadline:
 			return None
 		time.sleep(interval)
+
+
+def at_once(*calls):
+	"""Calls each function (eg. a push by each player) from a thread of its own, all at the same moment, and returns what they returned, in order. An error in any of them is raised here."""
+
+	# The threads wait for each other, so the calls start together however long each thread takes to start
+	barrier = threading.Barrier(len(calls), timeout=STOP_TIMEOUT)
+
+	def call_with_the_others(call):
+		barrier.wait()
+		return call()
+
+	with concurrent.futures.ThreadPoolExecutor(len(calls)) as executor:
+		futures = [executor.submit(call_with_the_others, call) for call in calls]
+		return [future.result() for future in futures]
 
 
 def format_log(heading, text):
