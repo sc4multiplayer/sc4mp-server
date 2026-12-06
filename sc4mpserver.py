@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
-import inspect
 import json
 import os
 import random
@@ -40,6 +39,7 @@ from core.config import Config
 from core.database import Database
 from core.dbpf import SC4Savegame
 from core.events import EventChannel
+from core.logger import Logger
 from core.networking import ClientSocket, ServerSocket, BaseRequestHandler, \
 	NetworkException, ConnectionClosedException, COMMAND_SUBSCRIBE, COMMAND_CHAT
 from core.util import *
@@ -222,7 +222,10 @@ def main():
 			return
 
 		# Output
-		sys.stdout = Logger()
+		log_path = SC4MP_LOG_PATH
+		if sc4mp_server_path != "_SC4MP":
+			log_path = os.path.join(sc4mp_server_path, SC4MP_LOG_PATH)
+		sys.stdout = Logger(log_path)
 		set_thread_name("Main", enumerate=False)
 
 		# Title
@@ -4590,101 +4593,6 @@ class ServerException(Exception):
 	def __str__(self):
 		
 		return self.message
-
-
-# Logger
-
-class Logger():
-	
-	
-
-	def __init__(self):
-		
-		self.terminal = sys.stdout
-		if self.terminal is not None:
-			self.terminal.reconfigure(errors="replace")	# characters the console can't show (eg. emoji on a cp1252 console) are printed as "?"
-		self.log = SC4MP_LOG_PATH if sc4mp_server_path == "_SC4MP" else os.path.join(sc4mp_server_path, SC4MP_LOG_PATH)
-		if os.path.exists(self.log):
-			os.remove(self.log)
-		self.lock = th.Lock()
-		self.lines = {}
-   
-
-	def write(self, message):
-		
-
-		output = message
-
-		if message != "\n":
-
-			# Timestamp
-			timestamp = datetime.now().strftime("[%H:%M:%S] ")
-
-			# Label
-			label = "[SC4MP/" + th.current_thread().getName() + "] "
-			for item in inspect.stack()[1:]:
-				try:
-					label += "(" + item[0].f_locals["self"].__class__.__name__ + ") "
-					break
-				except Exception:
-					pass
-			
-
-			# Type and color
-			msg_type = "[INFO] "
-			color = '\033[90m '
-			TYPES_COLORS = [
-				("[INFO] ", '\033[90m '), #'\033[94m '
-				("[PROMPT]", '\033[01m '),
-				("[WARNING] ", '\033[93m '),
-				("[ERROR] ", '\033[91m '),
-				("[FATAL] ", '\033[91m ')
-			]
-			for index in range(len(TYPES_COLORS)):
-				current_type = TYPES_COLORS[index][0]
-				current_color = TYPES_COLORS[index][1]
-				if message[:len(current_type)] == current_type:
-					message = message[len(current_type):]
-					msg_type = current_type
-					color = current_color
-					break
-			if (th.current_thread().getName() == "Main" and msg_type == "[INFO] "):
-				color = '\033[00m '
-			
-			# Assemble
-			output = color + timestamp + label + msg_type + message
-
-		# Hold the text until its line ends, so lines from other threads don't run into it (`print()` writes the message and the "\n" separately)
-		thread = th.current_thread()
-		output = self.lines.pop(thread, "") + output
-		if not output.endswith("\n"):
-			self.lines[thread] = output
-			return
-
-		self.print(output)
-
-
-	def flush(self):
-		
-		output = self.lines.pop(th.current_thread(), "")
-		if len(output) > 0:
-			self.print(output)
-
-		self.terminal.flush()
-
-
-	def print(self, output):
-
-		with self.lock:
-			try:
-				self.terminal.write(output)
-			except UnicodeEncodeError:
-				# The console can't show some characters (eg. emoji in a chat message on a cp1252 console)
-				encoding = getattr(self.terminal, "encoding", None) or "ascii"
-				self.terminal.write(output.encode(encoding, errors="replace").decode(encoding))
-			with open(self.log, "a", encoding='utf-8') as log:
-				log.write(output)
-				log.close()  
 
 
 # Main
