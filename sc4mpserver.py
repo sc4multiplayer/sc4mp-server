@@ -407,6 +407,21 @@ def acquire_update_lock():
 		return False
 
 
+def download_update(download_url, destination):
+	"""Downloads the update's installer from `download_url` to `destination`. Raises `ServerException` if the download is cut short."""
+
+	download_size = int(open_url(download_url).headers["Content-Length"])
+	with open_url(download_url) as rfile:
+		with open(destination, "wb") as wfile:
+			download_size_downloaded = 0
+			while download_size_downloaded < download_size:
+				bytes_read = rfile.read(SC4MP_BUFFER_SIZE)
+				if not bytes_read:
+					raise ServerException("The download was cut short.")	# the connection closed before the end, so the rest will never come and the loop would run forever
+				download_size_downloaded += len(bytes_read)
+				wfile.write(bytes_read)
+
+
 def get_stop_request_path():
 	"""The file that asks the server running from `sc4mp_server_path` to stop (see `StopRequestsManager`)."""
 
@@ -1414,14 +1429,7 @@ class Server(th.Thread):
 									os.unlink(destination)
 
 								# Download file
-								download_size = int(open_url(download_url).headers["Content-Length"])
-								with open_url(download_url) as rfile:
-									with open(destination, "wb") as wfile:
-										download_size_downloaded = 0
-										while download_size_downloaded < download_size:
-											bytes_read = rfile.read(SC4MP_BUFFER_SIZE) 
-											download_size_downloaded += len(bytes_read)
-											wfile.write(bytes_read)
+								download_update(download_url, destination)
 
 								# Convert destination to path object
 								destination = Path(destination)
