@@ -746,18 +746,17 @@ def send_filestream(c, rootpath):
 	if c.gettimeout() is not None and c.gettimeout() < SC4MP_FILESTREAM_TIMEOUT:
 		c.settimeout(SC4MP_FILESTREAM_TIMEOUT)
 
-	file_table = get_file_table(rootpath)
+	server_file_table = set(get_file_table(rootpath))	# a set, so checking a request for thousands of files is fast
 
-	# Receive the filetable from the client and verify it
-	ft = [tuple(item) for item in c.recv_json()]
-	for item in ft:
-		if not item in file_table:
+	# Receive the file table from the client and verify it
+	file_table = [tuple(item) for item in c.recv_json()]
+	for item in file_table:
+		if not item in server_file_table:
 			c.close()
 			return
-	filetable = ft
 
-	# Loop through the filetable and send the respective data
-	for _, size, relpath in filetable:
+	# Loop through the file table and send the respective data
+	for _, size, relpath in file_table:
 		with open(os.path.join(rootpath, relpath), "rb") as file:
 			size_read = 0
 			while True:
