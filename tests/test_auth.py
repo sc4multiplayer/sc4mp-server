@@ -66,6 +66,22 @@ class PrivateTest(harness.ServerTestCase):
 			self.assertTrue(s.regions_table())
 
 
+	def test_file_downloads_need_a_user_id(self):
+		"""Guards against a private server sending its plugins and regions themselves, not just their lists, to anyone who sends no user ID."""
+
+		for target in ("plugins", "regions"):
+
+			# The server only sends files it lists, but their md5s are easy to know
+			#  -> the default files are the same on every server
+			#  -> players who joined before they were locked out still have the list
+			with self.server.connect("private-member") as s:
+				file_table = s.file_table(target)[:1]
+
+			with self.server.connect() as s:
+				with self.assertRaises(RefusedException):
+					list(s.file_table_data(target, file_table))
+
+
 class PrivatePasswordTest(harness.ServerTestCase):
 
 	PASSWORD = "llama"
@@ -89,6 +105,20 @@ class PrivatePasswordTest(harness.ServerTestCase):
 
 		with self.server.connect("private-member", self.PASSWORD) as s:
 			self.assertTrue(s.regions_table())
+
+
+	def test_file_downloads_need_the_password(self):
+		"""Guards against a private server sending its plugins and regions themselves, not just their lists, to players who don't have its password."""
+
+		for target in ("plugins", "regions"):
+
+			# A member's list, since the server only sends files it lists (see `PrivateTest`)
+			with self.server.connect("private-member", self.PASSWORD) as s:
+				file_table = s.file_table(target)[:1]
+
+			with self.server.connect("private-outsider", "alpaca") as s:
+				with self.assertRaises(RefusedException):
+					list(s.file_table_data(target, file_table))
 
 
 	def test_guests_cant_chat(self):

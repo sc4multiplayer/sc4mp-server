@@ -336,7 +336,8 @@ class ServerProcess:
 				s.save(base_hashcodes=base_hashcodes)
 			s.send_json([region, sizes])
 			for path in savegame_paths:
-				s.sendall(Path(path).read_bytes())
+				with open(path, "rb") as file:
+					s.sendfile(file)	# straight from the file, since a test's savegame can be as large as the server takes
 			return s.save_result()
 
 
