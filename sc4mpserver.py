@@ -75,6 +75,8 @@ SC4MP_CHAT_RATE = (5, 5)	# players can send this many chat messages in this many
 SC4MP_STOP_TIMEOUT = 30	# seconds to wait for a running server to stop before ending it by force
 SC4MP_UPDATE_CHECK_INTERVAL = 6 * 3600	# seconds between update checks while the server runs
 SC4MP_UPDATE_IDLE_TIME = 30 * 60	# seconds since the last city was saved before an update is installed
+SC4MP_CHECKSUM_RACY_TIME = 3	# seconds after a file was modified before its checksum is saved for the next start
+SC4MP_CHECKSUM_FINGERPRINT_SIZE = 65536	# bytes at the start and end of a file that are hashed to check a saved checksum
 SC4MP_DATE_SUBFILE_HASHES = 500	# date subfile hashes kept per tile to recognise savegames SC4 only rewrote as a neighbour (one per save, so without a limit `region.json` grows with every autosave)
 
 SC4MP_CONFIG_DEFAULTS = [
@@ -155,6 +157,9 @@ sc4mp_request_threads_lock = th.Lock()	# the count is changed by the accept loop
 
 sc4mp_system_tray_icon_manager = None
 sc4mp_last_save = None
+
+sc4mp_checksums = {}	# the md5 of each file by its full path, with what the file looked like when it was hashed, kept in `_Database/checksums.json` across restarts
+sc4mp_checksums_lock = th.Lock()
 
 
 # Functions
@@ -483,6 +488,69 @@ def md5(filename):
 	return hash_md5.hexdigest()
 
 
+def cached_md5(filename):
+	"""Returns the md5 of a file, reusing the one saved the last time it was hashed if the file looks unchanged, so the server doesn't hash every file again on each start."""
+
+	stat = os.stat(filename)
+	key = os.path.abspath(filename)
+
+	# Size and modified time alone can be fooled (eg. on Windows by tools that keep the modified time), but SC4 changes the start and end of a savegame on every save
+	stamp = [stat.st_size, stat.st_mtime_ns, stat.st_ino, stat.st_ctime_ns, md5_fingerprint(filename, stat.st_size)]
+
+	with sc4mp_checksums_lock:
+		entry = sc4mp_checksums.get(key)
+	if entry is not None and entry[:-1] == stamp:
+		return entry[-1]
+
+	checksum = md5(filename)
+
+	# Don't save the checksum of a file that was modified just before it was hashed, since a change right after could keep the same modified time (eg. FAT's are in 2 s steps)
+	with sc4mp_checksums_lock:
+		if time.time() - stat.st_mtime > SC4MP_CHECKSUM_RACY_TIME:
+			sc4mp_checksums[key] = stamp + [checksum]
+		else:
+			sc4mp_checksums.pop(key, None)
+
+	return checksum
+
+
+def md5_fingerprint(filename, size):
+	"""Returns the md5 of the first and last 64 KB of a file."""
+
+	hash_md5 = hashlib.md5()
+	with open(filename, "rb") as file:
+		hash_md5.update(file.read(SC4MP_CHECKSUM_FINGERPRINT_SIZE))
+		if size > SC4MP_CHECKSUM_FINGERPRINT_SIZE:
+			file.seek(max(size - SC4MP_CHECKSUM_FINGERPRINT_SIZE, SC4MP_CHECKSUM_FINGERPRINT_SIZE))
+			hash_md5.update(file.read(SC4MP_CHECKSUM_FINGERPRINT_SIZE))
+	return hash_md5.hexdigest()
+
+
+def load_checksums():
+
+	global sc4mp_checksums
+
+	try:
+		data = load_json(os.path.join(sc4mp_server_path, "_Database", "checksums.json"))
+		if isinstance(data, dict):
+			sc4mp_checksums = data
+	except Exception as e:
+		print(f"[WARNING] Unable to load the saved checksums, all files will be hashed again. ({e})")
+
+
+def save_checksums():
+
+	try:
+		with sc4mp_checksums_lock:
+			for key in list(sc4mp_checksums.keys()):
+				if not os.path.exists(key):
+					sc4mp_checksums.pop(key)
+			data = dict(sc4mp_checksums)
+		update_json(os.path.join(sc4mp_server_path, "_Database", "checksums.json"), data)
+	except Exception as e:
+		show_error(e)
+
+
 def file_md5(file):
 	
 	hash_md5 = hashlib.md5()
@@ -536,7 +604,7 @@ def set_savegame_data(entry, savegame: SC4Savegame):
 	del date_subfile_hashes[:-SC4MP_DATE_SUBFILE_HASHES]	# only the recent ones, since a hash is added for every save
 
 	# Overwrite
-	entry["hashcode"] = md5(savegame.filename)
+	entry["hashcode"] = cached_md5(savegame.filename)
 	entry["size"] = savegame.SC4ReadRegionalCity["citySizeX"] 
 	entry["city_name"] = savegame.SC4ReadRegionalCity["cityName"]
 	entry["mayor_name"] = savegame.SC4ReadRegionalCity["mayorName"] 
@@ -1041,6 +1109,7 @@ class Server(th.Thread):
 		self.clear_temp()
 		self.prep_filetables()
 		self.prep_regions() 
+		save_checksums()
 		self.prep_backups()
 		self.prep_server_list()
 		self.prep_events()
@@ -1501,6 +1570,9 @@ class Server(th.Thread):
 
 		# Database directory
 		database_directory = os.path.join(sc4mp_server_path, "_Database")
+
+		# Checksums from the last start
+		load_checksums()
 
 		# Users database
 		filename = os.path.join(database_directory, "users.json")
@@ -3205,8 +3277,17 @@ class FileTablesManager(th.Thread):
 			stat = os.stat(fullpath)
 			key = (relpath, stat.st_size, stat.st_mtime_ns)
 			checksum = old_checksums.get(key)
+			if checksum is None and kind == "Regions":
+				# A regions export is a copy that keeps the modified times, so the checksum of the file it was copied from can be used
+				source = os.path.join(sc4mp_server_path, "Regions", relpath)
+				try:
+					source_stat = os.stat(source)
+					if source_stat.st_size == stat.st_size and source_stat.st_mtime_ns == stat.st_mtime_ns:
+						checksum = cached_md5(source)
+				except OSError:
+					pass
 			if checksum is None:
-				checksum = md5(fullpath)
+				checksum = cached_md5(fullpath)
 			checksums[key] = checksum
 			filetable.append((checksum, stat.st_size, relpath))
 		self.checksums[kind] = checksums
