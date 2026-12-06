@@ -47,7 +47,7 @@ Some commands send more data after the response, either as a **length-prefixed J
 
 ### Authentication
 
-`Save`, `Token`, `Subscr` and `Chat` (and, on private servers, `PlgTbl`, `PlgDat`, `RgnTbl` and `RgnDat`) need these request headers:
+`Save`, `Token`, `Subscr`, `Chat` and `Admin` (and, on private servers, `PlgTbl`, `PlgDat`, `RgnTbl` and `RgnDat`) need these request headers:
 ```json
 {"version": "<client version>", "user_id": "<uuid>", "password": "<password>"}
 ```
@@ -69,6 +69,30 @@ Adds the requesting server to another server’s list. If `host` is empty, the a
 **Response:**
 ```json
 {"status": "success"}
+```
+
+---
+
+### COMMAND_ADMIN (`Admin`)
+Does an admin action. Requires the user authentication headers (not as a guest), and the user must be an admin: hosts make a user one with `"admin": true` on their entry in `users.json`, and the `Token` response says whether the user is one. Only sent to servers whose info has `"admin_tools": true`. Actions that change the regions are done one at a time, in turn with saves. Afterwards, each city that changed gets a `save` event (see `Subscr`), so launchers download it, except the city's mayor if their launcher is too old to be sent their own city.
+
+The actions (`action`), with the headers each one needs:
+- `unclaim` (`region`, `coords`): the city keeps its savegame, with no owner, so anyone can take it over.
+- `reset` (`region`, `coords`): the city's savegame is replaced by the one its tile had when the server first ran (`_Backups/<x>_<y>/reset.sc4`), with no owner. The replaced savegame is kept as a backup.
+- `lock` and `unlock` (`region`, `coords`): nobody can save a locked city, its owner included.
+- `ban` (`target`, `level`): bans the user `target`, by the user ID the server knows them by (as in `region.json` and events). `level` is `ban`, `ip` (the IP addresses they've used are banned too), `unclaim` (their cities are unclaimed too) or `reset` (their cities are reset too). Admins can't ban themselves, or IP ban a player who has used one of their IP addresses.
+
+`coords` is the tile of the city's top left corner, as in `region.json`. Unknown actions are refused.
+
+**Request:**
+```json
+{"version": "<client version>", "user_id": "<uuid>", "password": "<password>", "action": "unclaim", "region": "<region>", "coords": [<x>, <y>]}
+{"version": "<client version>", "user_id": "<uuid>", "password": "<password>", "action": "ban", "target": "<user ID>", "level": "reset"}
+```
+
+**Response:**
+```json
+{"status": "success"}  // or {"error": "<reason>"}, eg. "You're not an admin on this server."
 ```
 
 ---
@@ -110,6 +134,7 @@ Retrieves general server information.
   "claim_duration": <int or null>,
   "max_region_claims": <int or null>,
   "godmode_filter": <bool>,
+  "admin_tools": <bool>,
   "chat_enabled": <bool>,
   "guest_chat": <bool>,
   "time": "YYYY-MM-DD HH:MM:SS"
@@ -259,8 +284,9 @@ Requests a random token for authentication.
 
 **Response:**
 ```json
-{"token": "<random_string>"}
+{"token": "<random_string>", "admin": <bool>}
 ```
+`admin` is whether the user is an admin, who can send `Admin` requests. Older servers don't send it.
 
 ---
 

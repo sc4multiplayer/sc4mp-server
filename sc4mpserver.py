@@ -1011,6 +1011,7 @@ def set_headers(s):
 		claim_duration=sc4mp_config["RULES"]["claim_duration"],
 		max_region_claims=sc4mp_config["RULES"]["max_region_claims"],
 		godmode_filter=sc4mp_config["RULES"]["godmode_filter"],
+		admin_tools=True,	# so launchers only send `Admin` requests (see `res_admin`) to servers that know them, since older servers close the connection on requests they don't know
 		chat_enabled=sc4mp_config["CHAT"]["chat_enabled"],
 		guest_chat=guest_chat_enabled(),
 		time=datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -2203,6 +2204,7 @@ class RegionsManager(th.Thread):
 		self.regions_modified = False
 		self.export_regions = False
 		self.tasks = []
+		self.admin_tasks = []	# admin actions waiting to be done, as (task ID, function, arguments) (see `RequestHandler.res_admin`)
 		self.outputs = {}
 		self.claims = {}	# accepted save pushes that founded or took over a city, by save ID
 		self.md5s = {}	# the md5 of savegames by their path, with the size and modified time it was worked out for (see `get_md5`)
@@ -2232,9 +2234,9 @@ class RegionsManager(th.Thread):
 					#	self.lastmtime = mtime
 					#	self.regions_modified = True
 
-					# Export regions if requested, otherwise check for new tasks. Saves waiting to be processed go first, since
+					# Export regions if requested, otherwise check for new tasks. Saves and admin actions waiting to be processed go first, since
 					# their launchers are waiting for the result (and the export then includes them)
-					if self.export_regions and len(self.tasks) == 0:
+					if self.export_regions and len(self.tasks) == 0 and len(self.admin_tasks) == 0:
 
 						report("Exporting regions as requested...", self)
 
@@ -2336,6 +2338,11 @@ class RegionsManager(th.Thread):
 
 								# Filter out claims of users who have exhausted their total claims
 								#TODO
+
+								# Filter out pushes of banned players, eg. banned by an admin while their push was being received
+								#  -> Otherwise the push would claim back a city the ban unclaimed or reset
+								if (sc4mp_users_database_manager.get(user_id) or {}).get("ban"):
+									self.outputs[save_id] = "You are banned from this server."
 
 								# Filter out savegames the region database can't be updated from (eg. a missing or broken budget subfile)
 								#  -> This is checked before anything is changed, so a broken push can't change its neighbours or the city's savegame
@@ -2515,6 +2522,19 @@ class RegionsManager(th.Thread):
 
 							report("- done.", self)
 
+						elif len(self.admin_tasks) > 0:
+
+							# Do the next admin action (see `RequestHandler.res_admin`), and report the result to the request handler, like for saves
+							task_id, function, arguments = self.admin_tasks.pop(0)
+							try:
+								function(*arguments)
+								self.outputs[task_id] = "ok"
+							except ServerException as e:
+								self.outputs[task_id] = str(e)	# why it couldn't be done (eg. there's no city at the tile)
+							except Exception as e:
+								self.outputs[task_id] = "Unexpected server-side error."
+								show_error(e)
+
 						else:
 
 							# Clean up inbound temporary files and outputs
@@ -2625,6 +2645,181 @@ class RegionsManager(th.Thread):
 	def get_mtime(self):
 
 		return os.path.getmtime(os.path.join(sc4mp_server_path, "Regions"))
+
+
+	def change_city(self, admin_user_id, action, region, coords):
+		"""
+		Unclaims, resets, locks or unlocks the city at a tile (`coords`, as in `region.json`), as an admin asked (see `RequestHandler.res_admin`).
+
+		- "unclaim": the city has no owner, and keeps its savegame, so anyone can take it over (its previous mayor too).
+		- "reset": see `reset_city`.
+		- "lock": nobody can save the city, its owner included, and it keeps its owner. "unlock" lets them again.
+
+		Raises `ServerException` with the reason if it can't (eg. there's no city at the tile), before anything is changed.
+		"""
+
+		data_filename = os.path.join(sc4mp_server_path, "Regions", region, "_Database", "region.json")
+		data = self.load_json(data_filename)
+		entry = data.get(coords)
+		if not isinstance(entry, dict) or not entry.get("filename"):
+			raise ServerException(f"There's no city at {coords} in \"{region}\".")
+		owner = entry.get("owner")
+
+		if action == "unclaim":
+			entry["owner"] = None
+			self.update_json(data_filename, data)
+			report(f"Admin {admin_user_id} unclaimed {coords} in \"{region}\" from {owner}.", self)
+		elif action == "reset":
+			self.reset_city(region, data_filename, data, coords)
+			report(f"Admin {admin_user_id} reset {coords} in \"{region}\" to \"{data[coords]['filename']}\" (owner was {owner}).", self)
+		else:
+			entry["locked"] = action == "lock"
+			self.update_json(data_filename, data)
+			report(f"Admin {admin_user_id} {action}ed {coords} in \"{region}\".", self)
+
+		# Players get the change like a save: the next regions request exports the regions again, and a `save` event makes launchers ask for them
+		#  -> Not to the tile's mayor if their launcher is older or not known yet, since they may have the city open in the game
+		#  -> An older launcher would replace its savegame while the game has it open (the same as for the neighbours a save changes, see `run`)
+		self.regions_modified = True
+		exclude = None
+		if owner is not None and not (sc4mp_users_database_manager.get(owner) or {}).get("sends_base_hashcodes"):
+			exclude = [owner]
+		sc4mp_event_channel.push(
+			'save', {
+				'user_id': admin_user_id,
+				'region': region,
+				'coords': tuple(int(value) for value in coords.split("_")),
+				'filename': data[coords]['filename']
+			},
+			exclude=exclude
+		)
+
+
+	def get_reset_filename(self, region, coords, entry):
+		"""
+		Returns the savegame the city at `coords` (with its `entry` in the region database) is reset to (see `reset_city`).
+
+		Raises `ServerException` if there's none.
+		"""
+
+		reset_filename = entry.get("reset_filename")
+		if reset_filename:
+			reset_filename = os.path.join(sc4mp_server_path, "Regions", region, reset_filename)
+		if not reset_filename or not os.path.isfile(reset_filename):
+			raise ServerException(f"There's no savegame to reset {coords} in \"{region}\" to.")
+		return reset_filename
+
+
+	def reset_city(self, region, data_filename, data, coords):
+		"""
+		Puts back the savegame the tile at `coords` had in the region when the server first ran (`_Backups/<x>_<y>/reset.sc4`), with no owner.
+
+		It's stored and recorded the same way as a pushed savegame (see `run`).
+		So the tile always has one whole savegame that matches its entry in the region database (`data`, written to `data_filename`).
+		The savegame it replaces is kept as a backup first, so a reset can be undone.
+		The neighbours keep their savegames as they are, as when a host puts back a savegame by hand.
+		So their deals and connections with the city may not match it until they're next saved.
+
+		Raises `ServerException` if there's no savegame of that tile to put back, before anything is changed.
+		"""
+
+		region_path = os.path.join(sc4mp_server_path, "Regions", region)
+		entry = data[coords]
+		reset_filename = self.get_reset_filename(region, coords, entry)
+
+		# The new entry, worked out from the reset savegame before anything is changed
+		#  -> Without the claim, or the neighbours whose deals with the city the server changed (`synced_deals`, see `sync_neighbors`)
+		#  -> Those were the replaced city's deals, not the reset savegame's
+		new_entry = dict(entry)
+		new_entry["date_subfile_hashes"] = list(entry.get("date_subfile_hashes", []))	# a copy, since `set_savegame_data` adds to it
+		new_entry["owner"] = None
+		new_entry.pop("reclaimed", None)
+		new_entry.pop("synced_deals", None)
+		with SC4Savegame(reset_filename, error_callback=show_error) as savegame:
+			region_view = savegame.get_SC4ReadRegionalCity()
+			if f'{region_view["tileXLocation"]}_{region_view["tileYLocation"]}' != coords:
+				raise ServerException(f"The savegame to reset {coords} in \"{region}\" to isn't of that tile.")
+			set_savegame_data(new_entry, savegame)
+			new_filename = set_savegame_filename(region_view["tileXLocation"], region_view["tileYLocation"], region_view["cityName"], region_view["mayorName"], region_view["modeFlag"])
+		new_entry["filename"] = new_filename
+
+		# Keep the savegame it replaces as a backup, like a pushed one
+		#  -> It may not be one yet (eg. a neighbour's push changed it, and the savegame from before that was backed up)
+		previous_filename = entry["filename"]
+		previous_path = os.path.join(region_path, previous_filename)
+		if os.path.exists(previous_path):
+			backup_directory = os.path.join(region_path, "_Backups", coords)
+			os.makedirs(backup_directory, exist_ok=True)
+			self.prune_savegame_backups(backup_directory)
+			shutil.copy(previous_path, self.get_backup_filename(backup_directory))
+
+		# Then store and record it, like a pushed savegame
+		destination = os.path.join(region_path, new_filename)
+		self.store_file(reset_filename, destination)
+		renamed = os.path.normcase(previous_filename) != os.path.normcase(new_filename)
+		try:
+			data[coords] = new_entry
+			self.update_json(data_filename, data)
+		except Exception:
+			# The region database still has the previous savegame, so a new file with another name is removed
+			#  -> Otherwise the tile would have two savegames, and the game would show two cities on it
+			data[coords] = entry
+			if renamed:
+				os.remove(destination)
+			raise
+
+		# Delete the previous savegame if it has another name
+		#  -> Only now, so a failure before this leaves the city as it was
+		#  -> A file that can't be deleted is only reported, since the reset savegame is already stored and recorded
+		if renamed and os.path.exists(previous_path):
+			try:
+				os.remove(previous_path)
+			except Exception as e:
+				print(f"[WARNING] Unable to delete the previous savegame of {coords} in \"{region}\": {e!r}")
+
+
+	def ban(self, admin_user_id, target, level):
+		"""
+		Bans a player (`target`, by the user ID the server knows them by), as an admin asked (see `RequestHandler.res_admin`), at a `level`:
+		- "ban": they can't log in, save or chat. Their cities stay theirs.
+		- "ip": the IP addresses they've used are banned too, so they can't come back with another user ID.
+		- "unclaim": their cities are unclaimed too (see `change_city`).
+		- "reset": their cities are reset too (see `reset_city`).
+
+		The ban is checked at every request that logs in (see `RequestHandler.authenticate_user`), and for pushes already received (see `run`).
+		Raises `ServerException` if one of their cities can't be reset, before anything is changed.
+		"""
+
+		# Their cities, found first, so a city that can't be reset refuses the ban before anything is changed
+		cities = []
+		if level in ("unclaim", "reset"):
+			regions_path = os.path.join(sc4mp_server_path, "Regions")
+			for region in os.listdir(regions_path):
+				data_filename = os.path.join(regions_path, region, "_Database", "region.json")
+				if not os.path.isfile(data_filename):
+					continue	# not a region (eg. the `Downloads` folder SC4 creates)
+				for coords, entry in self.load_json(data_filename).items():
+					if not isinstance(entry, dict) or not entry.get("filename") or entry.get("owner") != target:
+						continue
+					if level == "reset":
+						self.get_reset_filename(region, coords, entry)
+					cities.append((region, coords))
+
+		user_entry = sc4mp_users_database_manager[target]
+		user_entry["ban"] = True
+		if level == "ip":
+			addresses = user_entry.get("clients", [])
+			for address in addresses:
+				sc4mp_clients_database_manager.setdefault(address, {})["ban"] = True
+			report(f"Admin {admin_user_id} banned {target} and the IP addresses they've used: {', '.join(addresses) or 'none'}.", self)
+		else:
+			report(f"Admin {admin_user_id} banned {target}.", self)
+
+		# Each city is changed and recorded on its own
+		#  -> If one fails, the ones before it stay done, each with a savegame that matches its entry
+		#  -> The ban can then be tried again for the rest, since it only finds the cities the player still owns
+		for region, coords in cities:
+			self.change_city(admin_user_id, level, region, coords)
 
 
 	# The connection types that are networks SC4 builds at the border
@@ -3469,6 +3664,17 @@ class RequestHandler(BaseRequestHandler):
 		return user_id
 
 
+	@staticmethod
+	def is_admin(user_id):
+		"""
+		Whether a user is an admin: the host makes them one with `"admin": true` on their entry in `users.json`.
+
+		Only `true` counts, so a value written by mistake (eg. "false" in quotes) doesn't make anyone an admin.
+		"""
+
+		return (sc4mp_users_database_manager.get(user_id) or {}).get("admin") is True
+
+
 	def error(self, message='An error occurred.'):
 
 		self.respond(error=message)
@@ -3523,8 +3729,98 @@ class RequestHandler(BaseRequestHandler):
 		# Set token in database entry
 		entry["token"] = token
 
-		# Send token
-		self.respond(token=token)
+		# So hosts can find a player's user ID in the log, eg. their own, to make themselves an admin (see Readme.html)
+		admin = self.is_admin(user_id)
+		if admin:
+			print(f"{self.address} - logged in as {user_id} (admin)")
+		else:
+			print(f"{self.address} - logged in as {user_id}")
+
+		# Send token, and whether the user is an admin, so newer launchers can offer the admin tools (older ones only read the token)
+		self.respond(token=token, admin=admin)
+
+
+	def res_admin(self):
+		"""
+		Does an admin action for a user the host made an admin (see `is_admin`), and answers whether it was done.
+
+		The actions (`action`) are:
+		- "unclaim", "reset", "lock" and "unlock" the city at a tile (`region`, and `coords`: its top left tile, as in `region.json`).
+		- "ban" a player (`target`: their user ID as the server knows it) at a `level`: "ban", "ip", "unclaim" or "reset".
+		See `RegionsManager.change_city` and `RegionsManager.ban`.
+
+		The headers are checked here, and the action is done on the regions manager thread, which this waits for.
+		It's the only thread that writes the regions while the server runs, so an action is done between two saves, never during one.
+		"""
+
+		action = self.headers.get('action')
+
+		# Refusals are logged in one line saying who asked, since it may be someone trying what they aren't allowed to
+		def refuse(message):
+			self.respond(error=message)
+			raise ServerException(f"Refused admin action {action!r} from {self.user_id} ({self.address}): {message}")
+
+		# Only for admins
+		#  -> Guests never get here, since they don't have the password (see `authenticate`), so they can't use an admin's user ID either
+		if not self.is_admin(self.user_id):
+			refuse("You're not an admin on this server.")
+
+		if action in ("unclaim", "reset", "lock", "unlock"):
+
+			# One of the server's regions, checked against the folders in `Regions`, so the name can't lead anywhere else
+			region = self.headers.get('region')
+			regions_path = os.path.join(sc4mp_server_path, "Regions")
+			if not isinstance(region, str) or region not in os.listdir(regions_path) or not os.path.isdir(os.path.join(regions_path, region)):
+				refuse("Invalid region.")
+
+			# The tile is checked against the region's database by the regions manager, since that's where it's changed
+			coords = self.headers.get('coords')
+			if not isinstance(coords, list) or len(coords) != 2 or not all(isinstance(value, int) and not isinstance(value, bool) for value in coords):
+				refuse("Invalid city location.")
+
+			function = sc4mp_regions_manager.change_city
+			arguments = (self.user_id, action, region, f"{coords[0]}_{coords[1]}")
+
+		elif action == "ban":
+
+			# A player who has logged in to this server, by the user ID it knows them by (as in `region.json` and events)
+			target = self.headers.get('target')
+			if not isinstance(target, str) or not isinstance(sc4mp_users_database_manager.get(target), dict):
+				refuse("Unknown player.")
+			if target == self.user_id:
+				refuse("You can't ban yourself.")
+
+			level = self.headers.get('level')
+			if level not in ("ban", "ip", "unclaim", "reset"):
+				refuse("Invalid ban level.")
+
+			# An IP ban would also keep the admin out if they've used one of the same IP addresses (eg. they live together)
+			if level == "ip":
+				addresses = sc4mp_users_database_manager[target].get("clients", [])
+				admin_addresses = sc4mp_users_database_manager[self.user_id].get("clients", [])
+				if any(address in admin_addresses for address in addresses):
+					refuse("That player has used your IP address, so an IP ban would ban you too.")
+
+			function = sc4mp_regions_manager.ban
+			arguments = (self.user_id, target, level)
+
+		else:
+
+			refuse("Invalid admin action.")	# eg. one a newer launcher knows
+
+		# Done on the regions manager thread, like saves (see `RegionsManager.run`)
+		task_id = os.urandom(8).hex()
+		sc4mp_regions_manager.admin_tasks.append((task_id, function, arguments))
+		while task_id not in sc4mp_regions_manager.outputs:
+			if not sc4mp_regions_manager.is_alive():	# it stops with the server, so an action still waiting won't be done
+				refuse("The server is shutting down. Try again once it's back up.")
+			time.sleep(SC4MP_DELAY)
+
+		output = sc4mp_regions_manager.outputs.pop(task_id)
+		if output != "ok":
+			refuse(output)
+
+		self.respond(status='success')
 
 
 	def res_plugins_table(self):
