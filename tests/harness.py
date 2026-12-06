@@ -133,10 +133,11 @@ class ServerProcess:
 	"""A real server (`sc4mpserver.py`) running on a free port of this computer, with its files in a temporary folder."""
 
 
-	def __init__(self, config=None, files=None):
-		"""`config` has settings for `serverconfig.ini` by section, and `files` the text of files to put in the server's folder before it starts, by name."""
+	def __init__(self, config=None, files=None, constants=None):
+		"""`config` has settings for `serverconfig.ini` by section, `files` the text of files to put in the server's folder before it starts, by name, and `constants` new values for constants of `sc4mpserver.py`, by name (eg. to replace the official servers with one on this computer)."""
 
 		self.code_path = find_server_path()
+		self.constants = constants or {}
 
 		self.directory = Path(tempfile.mkdtemp(prefix="sc4mp-test-"))
 		self.path = self.directory / "server"	# what the server calls its server path (`-s`)
@@ -193,10 +194,19 @@ class ServerProcess:
 
 		atexit.register(self.cleanup)	# in case the tests are interrupted
 
+		# The constants can only be changed from inside the server's process, so it's started by importing it, changing them and calling its `main()`
+		command = [sys.executable, "-u", "sc4mpserver.py"]
+		if self.constants:
+			code = "import sc4mpserver\n"
+			for name, value in self.constants.items():
+				code += f"sc4mpserver.{name} = {value!r}\n"
+			code += "sc4mpserver.main()\n"
+			command = [sys.executable, "-u", "-c", code]
+
 		# `-u` so the output is in the log right away, and `-k` to skip the update check
 		self.log_file = open(self.log_path, "wb")
 		self.process = subprocess.Popen(
-			[sys.executable, "-u", "sc4mpserver.py", "-s", str(self.path), "-k"],
+			command + ["-s", str(self.path), "-k"],
 			cwd=str(self.code_path), stdout=self.log_file, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **options
 		)
 

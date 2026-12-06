@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import inspect
+import ipaddress
 import json
 import os
 import random
@@ -76,6 +77,8 @@ SC4MP_STOP_TIMEOUT = 30	# seconds to wait for a running server to stop before en
 SC4MP_UPDATE_CHECK_INTERVAL = 6 * 3600	# seconds between update checks while the server runs
 SC4MP_UPDATE_IDLE_TIME = 30 * 60	# seconds since the last city was saved before an update is installed
 SC4MP_DATE_SUBFILE_HASHES = 500	# date subfile hashes kept per tile to recognise savegames SC4 only rewrote as a neighbour (one per save, so without a limit `region.json` grows with every autosave)
+SC4MP_REACHABILITY_TIMEOUT = 5 * 60	# seconds to wait for a request from the internet after another server accepts this one's `AddSrv`, before warning that players outside the host's network probably can't join
+SC4MP_VPN_NETWORKS = ["25.0.0.0/8", "26.0.0.0/8"]	# the addresses Hamachi and Radmin VPN give players: they look public, but players using them only reach the server through the VPN
 
 SC4MP_CONFIG_DEFAULTS = [
 	("NETWORK", [
@@ -1030,6 +1033,10 @@ class Server(th.Thread):
 
 		self.BIND_RETRY_DELAY = 5
 
+		# Whether a request has come from the internet yet (see `report_reachable()`)
+		self.reachable = False
+		self.reachable_lock = th.Lock()	# requests are handled on many threads, and the warning is given on another (see `ServerList.add_server()`)
+
 		self.load_config()
 		self.create_subdirectories()
 		if self.check_updates():
@@ -1196,6 +1203,58 @@ class Server(th.Thread):
 		client_entry.setdefault("ban", False)
 		client_entry.setdefault("first_contact", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
 		client_entry["last_contact"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+	def report_reachable(self, address):
+		"""Tells the host, the first time a request comes from the internet, that players outside their network can join."""
+
+		# Only a request from a public address shows that the port is open to the internet
+		#  -> requests from this computer and the local network reach the server without going through the router
+		#  -> Hamachi and Radmin VPN give players addresses that look public, but they only reach the server through the VPN
+		ip = ipaddress.ip_address(address)
+		if not ip.is_global:
+			return
+		for network in SC4MP_VPN_NETWORKS:
+			if ip in ipaddress.ip_network(network):
+				return
+
+		with self.reachable_lock:
+			if self.reachable:
+				return
+			self.reachable = True
+
+		# The address players type in to join, which the tray's "Connect via internet" uses too
+		public_address = sc4mp_config["NETWORK"]["domain"]
+		if not public_address:
+			try:
+				public_address = get_public_ip_address(timeout=5)
+			except Exception:
+				public_address = None	# eg. a timeout while waiting for the answer, which `get_public_ip_address()` doesn't catch
+
+		if public_address:
+			message = f"Players can join from the internet at {public_address}:{SC4MP_PORT}."
+		else:
+			message = f"Players can join from the internet on port {SC4MP_PORT}."
+
+		report(message)
+		if sc4mp_system_tray_icon_manager:
+			sc4mp_system_tray_icon_manager.status(notification=message)
+
+
+	def warn_unreachable(self):
+		"""Warns the host if no request has come from the internet a few minutes after another server accepted this one's `AddSrv` (see `ServerList.add_server()`)."""
+
+		# The lock is held while warning, so a request from the internet that arrives now is reported after the warning, not before it
+		with self.reachable_lock:
+
+			if self.reachable or not sc4mp_server_running:
+				return
+
+			message = f"Nobody from the internet has connected to port {SC4MP_PORT} yet, so players outside your network probably can't join. Forward TCP port {SC4MP_PORT} to this computer in your router's settings, and allow SC4MP Server through the firewall."
+
+			print(f"[WARNING] {message}")
+			if sc4mp_system_tray_icon_manager:
+				sc4mp_system_tray_icon_manager.status(notification=message)
 
 
 	def create_subdirectories(self):
@@ -3349,6 +3408,9 @@ class RequestHandler(BaseRequestHandler):
 				finally:
 					self.purge_temp_files()
 
+				# The first request from the internet is reported once it's answered, since looking up the address to show players can take a few seconds
+				sc4mp_server.report_reachable(self.address)
+
 			except ServerException as e:
 
 				print(f"[WARNING] {e}")
@@ -4172,6 +4234,9 @@ class ServerList(th.Thread):
 
 		self.server_queue = self.ServerQueue(SC4MP_SERVERS.copy())
 
+		# Started when a server first accepts this one's `AddSrv` (see `add_server()`)
+		self.reachability_timer = None
+
 
 	def run(self):
 
@@ -4306,11 +4371,19 @@ class ServerList(th.Thread):
 	def add_server(self, server):
 
 		with self.create_socket(server) as s:
-			s.add_server(
+			accepted = s.add_server(
 				host=sc4mp_config['NETWORK']['domain'],
 				port=SC4MP_PORT
 			)
 
+		# A server that accepts connects back to this one soon after, to add it to its list (see `res_add_server()`)
+		#  -> so if nobody from the internet has connected a few minutes later, players outside the host's network probably can't join
+		#  -> nothing is said while no server accepts (eg. the official servers are down, or this computer is offline), since then nothing is known
+		if accepted and self.reachability_timer is None:
+			self.reachability_timer = th.Timer(SC4MP_REACHABILITY_TIMEOUT, sc4mp_server.warn_unreachable)
+			self.reachability_timer.name = "SLTimer"	# shown in the log, like the other threads' names
+			self.reachability_timer.daemon = True	# so it doesn't keep the server running after it stops
+			self.reachability_timer.start()
 
 
 	def server_list(self, server):
