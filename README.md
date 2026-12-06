@@ -80,7 +80,8 @@ The actions (`action`), with the headers each one needs:
 - `unclaim` (`region`, `coords`): the city keeps its savegame, with no owner, so anyone can take it over.
 - `reset` (`region`, `coords`): the city's savegame is replaced by the one its tile had when the server first ran (`_Backups/<x>_<y>/reset.sc4`), with no owner. The replaced savegame is kept as a backup.
 - `lock` and `unlock` (`region`, `coords`): nobody can save a locked city, its owner included.
-- `ban` (`target`, `level`): bans the user `target`, by the user ID the server knows them by (as in `region.json` and events). `level` is `ban`, `ip` (the IP addresses they've used are banned too), `unclaim` (their cities are unclaimed too) or `reset` (their cities are reset too). Admins can't ban themselves, or IP ban a player who has used one of their IP addresses.
+- `ban` (`target`, `level`): bans the user `target`, by the user ID the server knows them by (as in `region.json` and events). `level` is `ban`, `ip` (the IP addresses they've used are banned too), `unclaim` (their cities are unclaimed too) or `reset` (their cities are reset too). Admins can't ban themselves or another admin, or IP ban a player who has used one of their IP addresses.
+- `unban` (`target`): lifts the user's ban, and the IP bans their `ip` ban added. An address stays banned while another banned user's IP ban is for it too, or if the host banned it by hand. Cities their ban unclaimed or reset aren't given back.
 
 `coords` is the tile of the city's top left corner, as in `region.json`. Unknown actions are refused.
 

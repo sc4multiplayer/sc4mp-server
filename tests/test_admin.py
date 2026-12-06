@@ -7,13 +7,14 @@ import harness
 from core.networking import COMMAND_TOKEN, RefusedException
 
 ADMIN = "test-admin"	# the user ID the admin's launcher sends (the server knows them by its hash)
+OTHER_ADMIN = "other-admin"
 
 
 class AdminTestCase(harness.ServerTestCase):
-	"""A server with one admin, made one by the host in `users.json`. Each test uses its own players and tiles of the default region, so they don't affect each other."""
+	"""A server with two admins, made admins by the host in `users.json`. Each test uses its own players and tiles of the default region, so they don't affect each other."""
 
 	server_files = {
-		"_Database/users.json": json.dumps({harness.hash_user_id(ADMIN): {"admin": True}}),
+		"_Database/users.json": json.dumps({harness.hash_user_id(ADMIN): {"admin": True}, harness.hash_user_id(OTHER_ADMIN): {"admin": True}}),
 	}
 
 
@@ -110,7 +111,7 @@ class AccessTest(AdminTestCase):
 		region_database = self.server.region_database()
 
 		tile = {"region": harness.DEFAULT_REGION, "coords": [0, 0]}
-		requests = [("unclaim", tile), ("reset", tile), ("lock", tile), ("unlock", tile), ("ban", {"target": harness.hash_user_id(owner), "level": "reset"})]
+		requests = [("unclaim", tile), ("reset", tile), ("lock", tile), ("unlock", tile), ("ban", {"target": harness.hash_user_id(owner), "level": "reset"}), ("unban", {"target": harness.hash_user_id(owner)})]
 		for action, headers in requests:
 			with self.subTest(action=action):
 				self.assert_refused("You're not an admin on this server.", action, user_id="not-an-admin", **headers)
@@ -121,7 +122,7 @@ class AccessTest(AdminTestCase):
 
 
 	def test_invalid_requests_are_refused(self):
-		"""Guards against an admin request naming something outside the regions, a tile without a city, an unknown player or the admin themselves."""
+		"""Guards against an admin request naming something outside the regions, a tile without a city, an unknown player, or banning the admin themselves or another admin."""
 
 		owner = "invalid-owner"
 		self.assertEqual(self.server.push(owner, [self.savegame(4, 0, city="Safe", mayor="Ivy")]), "ok")
@@ -138,6 +139,8 @@ class AccessTest(AdminTestCase):
 			(f"There's no city at 100_0 in \"{harness.DEFAULT_REGION}\".", "reset", {"region": harness.DEFAULT_REGION, "coords": [100, 0]}),
 			("Unknown player.", "ban", {"target": "0" * 32, "level": "ban"}),
 			("You can't ban yourself.", "ban", {"target": harness.hash_user_id(ADMIN), "level": "ban"}),
+			("You can't ban another admin.", "ban", {"target": harness.hash_user_id(OTHER_ADMIN), "level": "ban"}),
+			("Unknown player.", "unban", {"target": "0" * 32}),
 			("Invalid ban level.", "ban", {"target": harness.hash_user_id(owner), "level": "forever"}),
 		]
 		for message, action, headers in requests:
@@ -147,6 +150,7 @@ class AccessTest(AdminTestCase):
 		self.assertEqual(self.server.region_database(), region_database)
 		self.assert_can_log_in(owner)
 		self.assert_can_log_in(ADMIN)
+		self.assert_can_log_in(OTHER_ADMIN)
 
 
 class GuestTest(AdminTestCase):
@@ -398,6 +402,65 @@ class IpBanTest(AdminTestCase):
 
 		self.assert_can_log_in("housemate")
 		self.assert_can_log_in(ADMIN)
+
+
+class UnbanTest(AdminTestCase):
+
+	# Players who logged in from other IP addresses before (two of them from the same one), and an address the host banned by hand
+	server_files = {
+		"_Database/users.json": json.dumps({
+			harness.hash_user_id(ADMIN): {"admin": True},
+			harness.hash_user_id("roamer"): {"clients": ["203.0.113.10", "203.0.113.11", "203.0.113.12"]},
+			harness.hash_user_id("fellow-roamer"): {"clients": ["203.0.113.11"]},
+		}),
+		"_Database/clients.json": json.dumps({"203.0.113.12": {"ban": True}}),
+	}
+
+
+	def address_banned(self, address):
+		"""Whether an IP address is banned in `clients.json`, or `None` if it has no entry there yet."""
+
+		return self.server.json("_Database", "clients.json").get(address, {}).get("ban")
+
+
+	def test_unban(self):
+		"""Guards against an unbanned player still being kept out, or getting back the cities their ban unclaimed, which others may have taken since."""
+
+		player = "returning-player"
+		self.assertEqual(self.server.push(player, [self.savegame(0, 0, city="Second Chance", mayor="Rae")]), "ok")
+		self.assertTrue(self.admin("ban", target=harness.hash_user_id(player), level="unclaim"))
+		self.assert_banned(player)
+
+		self.assertTrue(self.admin("unban", target=harness.hash_user_id(player)))
+
+		self.assert_can_log_in(player)
+		self.assertIsNone(self.server.tile(0, 0)["owner"])
+		self.assertIn(f"Admin {harness.hash_user_id(ADMIN)} unbanned {harness.hash_user_id(player)}.", self.server.log())
+
+		# They can save again
+		self.assertEqual(self.server.push(player, [self.savegame(0, 0, date=2, city="Second Chance", mayor="Rae")]), "ok")
+		self.assertEqual(self.server.tile(0, 0)["owner"], harness.hash_user_id(player))
+
+
+	def test_unban_lifts_only_its_own_ip_bans(self):
+		"""Guards against an unban leaving the player's IP bans in place, or lifting an IP ban another banned player's ban or the host still needs."""
+
+		for player in ("roamer", "fellow-roamer"):
+			self.assertTrue(self.admin("ban", target=harness.hash_user_id(player), level="ip"))
+
+		self.assertTrue(self.admin("unban", target=harness.hash_user_id("roamer")))
+
+		self.assertTrue(harness.wait_for(lambda: self.address_banned("203.0.113.10") is False))
+		self.assertIs(self.address_banned("203.0.113.11"), True)	# fellow-roamer's IP ban is for it too
+		self.assertIs(self.address_banned("203.0.113.12"), True)	# the host banned it
+		self.assert_can_log_in("roamer")
+		self.assert_banned("fellow-roamer")
+
+		self.assertTrue(self.admin("unban", target=harness.hash_user_id("fellow-roamer")))
+
+		self.assertTrue(harness.wait_for(lambda: self.address_banned("203.0.113.11") is False))
+		self.assertIs(self.address_banned("203.0.113.12"), True)
+		self.assert_can_log_in("fellow-roamer")
 
 
 if __name__ == "__main__":

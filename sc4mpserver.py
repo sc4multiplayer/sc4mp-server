@@ -2788,6 +2788,7 @@ class RegionsManager(th.Thread):
 
 		The ban is checked at every request that logs in (see `RequestHandler.authenticate_user`), and for pushes already received (see `run`).
 		Raises `ServerException` if one of their cities can't be reset, before anything is changed.
+		See `unban` for lifting it.
 		"""
 
 		# Their cities, found first, so a city that can't be reset refuses the ban before anything is changed
@@ -2810,7 +2811,15 @@ class RegionsManager(th.Thread):
 		if level == "ip":
 			addresses = user_entry.get("clients", [])
 			for address in addresses:
-				sc4mp_clients_database_manager.setdefault(address, {})["ban"] = True
+				# Each address lists the players whose IP bans it's banned for (`banned_with`), so `unban` can tell which bans it's part of
+				#  -> An address two banned players used stays banned until both are unbanned
+				#  -> An address the host banned by hand has no list, and is left as it is, so an unban never lifts it
+				client_entry = sc4mp_clients_database_manager.setdefault(address, {})
+				if not client_entry.get("ban"):
+					client_entry["ban"] = True
+					client_entry["banned_with"] = [target]
+				elif isinstance(client_entry.get("banned_with"), list) and target not in client_entry["banned_with"]:
+					client_entry["banned_with"].append(target)
 			report(f"Admin {admin_user_id} banned {target} and the IP addresses they've used: {', '.join(addresses) or 'none'}.", self)
 		else:
 			report(f"Admin {admin_user_id} banned {target}.", self)
@@ -2820,6 +2829,37 @@ class RegionsManager(th.Thread):
 		#  -> The ban can then be tried again for the rest, since it only finds the cities the player still owns
 		for region, coords in cities:
 			self.change_city(admin_user_id, level, region, coords)
+
+
+	def unban(self, admin_user_id, target):
+		"""
+		Lifts a player's ban (see `ban`), as an admin asked (see `RequestHandler.res_admin`).
+
+		Also lifts the IP bans their ban added, on the addresses no other player's IP ban is still for (`banned_with`).
+		An address the host banned by hand stays banned.
+		The cities their ban unclaimed or reset aren't given back, since other players may have taken them over since.
+		It's done on this thread, like bans, so a ban and an unban are always done in the order they were asked for.
+		"""
+
+		user_entry = sc4mp_users_database_manager[target]
+		user_entry["ban"] = False
+
+		# Only the addresses they've used can have their IP ban, since a ban only bans those (and the list only grows)
+		lifted = []
+		for address in user_entry.get("clients", []):
+			client_entry = sc4mp_clients_database_manager.get(address)
+			if not isinstance(client_entry, dict) or not isinstance(client_entry.get("banned_with"), list) or target not in client_entry["banned_with"]:
+				continue
+			client_entry["banned_with"].remove(target)
+			if not client_entry["banned_with"]:
+				client_entry["ban"] = False
+				client_entry.pop("banned_with")
+				lifted.append(address)
+
+		if lifted:
+			report(f"Admin {admin_user_id} unbanned {target} and lifted the IP ban on: {', '.join(lifted)}.", self)
+		else:
+			report(f"Admin {admin_user_id} unbanned {target}.", self)
 
 
 	# The connection types that are networks SC4 builds at the border
@@ -3746,8 +3786,8 @@ class RequestHandler(BaseRequestHandler):
 
 		The actions (`action`) are:
 		- "unclaim", "reset", "lock" and "unlock" the city at a tile (`region`, and `coords`: its top left tile, as in `region.json`).
-		- "ban" a player (`target`: their user ID as the server knows it) at a `level`: "ban", "ip", "unclaim" or "reset".
-		See `RegionsManager.change_city` and `RegionsManager.ban`.
+		- "ban" a player (`target`: their user ID as the server knows it) at a `level`: "ban", "ip", "unclaim" or "reset", and "unban" them.
+		See `RegionsManager.change_city`, `RegionsManager.ban` and `RegionsManager.unban`.
 
 		The headers are checked here, and the action is done on the regions manager thread, which this waits for.
 		It's the only thread that writes the regions while the server runs, so an action is done between two saves, never during one.
@@ -3781,28 +3821,40 @@ class RequestHandler(BaseRequestHandler):
 			function = sc4mp_regions_manager.change_city
 			arguments = (self.user_id, action, region, f"{coords[0]}_{coords[1]}")
 
-		elif action == "ban":
+		elif action in ("ban", "unban"):
 
 			# A player who has logged in to this server, by the user ID it knows them by (as in `region.json` and events)
 			target = self.headers.get('target')
 			if not isinstance(target, str) or not isinstance(sc4mp_users_database_manager.get(target), dict):
 				refuse("Unknown player.")
-			if target == self.user_id:
-				refuse("You can't ban yourself.")
 
-			level = self.headers.get('level')
-			if level not in ("ban", "ip", "unclaim", "reset"):
-				refuse("Invalid ban level.")
+			if action == "ban":
 
-			# An IP ban would also keep the admin out if they've used one of the same IP addresses (eg. they live together)
-			if level == "ip":
-				addresses = sc4mp_users_database_manager[target].get("clients", [])
-				admin_addresses = sc4mp_users_database_manager[self.user_id].get("clients", [])
-				if any(address in admin_addresses for address in addresses):
-					refuse("That player has used your IP address, so an IP ban would ban you too.")
+				if target == self.user_id:
+					refuse("You can't ban yourself.")
 
-			function = sc4mp_regions_manager.ban
-			arguments = (self.user_id, target, level)
+				# Only the host takes away an admin, by editing `users.json`, so one admin can't lock out the others
+				if self.is_admin(target):
+					refuse("You can't ban another admin.")
+
+				level = self.headers.get('level')
+				if level not in ("ban", "ip", "unclaim", "reset"):
+					refuse("Invalid ban level.")
+
+				# An IP ban would also keep the admin out if they've used one of the same IP addresses (eg. they live together)
+				if level == "ip":
+					addresses = sc4mp_users_database_manager[target].get("clients", [])
+					admin_addresses = sc4mp_users_database_manager[self.user_id].get("clients", [])
+					if any(address in admin_addresses for address in addresses):
+						refuse("That player has used your IP address, so an IP ban would ban you too.")
+
+				function = sc4mp_regions_manager.ban
+				arguments = (self.user_id, target, level)
+
+			else:
+
+				function = sc4mp_regions_manager.unban
+				arguments = (self.user_id, target)
 
 		else:
 
