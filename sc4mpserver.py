@@ -39,7 +39,7 @@ except ImportError:
 from core.config import Config
 from core.database import Database
 from core.dbpf import SC4Savegame
-from core.events import EventChannel
+from core.events import EventChannel, GameEvent
 from core.networking import ClientSocket, ServerSocket, BaseRequestHandler, \
 	NetworkException, ConnectionClosedException, COMMAND_SUBSCRIBE, COMMAND_CHAT
 from core.util import *
@@ -1750,10 +1750,11 @@ class Server(th.Thread):
 		sc4mp_event_channel = EventChannel()
 
 		# Recent chat messages (sent to players when they subscribe), kept in `_Database/chat.jsonl` across restarts, and when each user last sent one
-		global sc4mp_chat_history, sc4mp_chat_times, sc4mp_chat_lock, sc4mp_chat_filter, sc4mp_chat_appended
+		global sc4mp_chat_history, sc4mp_chat_times, sc4mp_chat_lock, sc4mp_chat_filter, sc4mp_chat_appended, sc4mp_game_event_times
 		sc4mp_chat_filter = None
 		sc4mp_chat_history = deque(maxlen=max(0, int(sc4mp_config["CHAT"]["chat_history"] or 0)))
 		sc4mp_chat_times = {}
+		sc4mp_game_event_times = {}	# when each player last reported each type of in-game event
 		sc4mp_chat_appended = 0	# messages added to `chat.jsonl` since it was last rewritten
 		sc4mp_chat_lock = th.Lock()
 		chat_filename = os.path.join(sc4mp_server_path, "_Database", "chat.jsonl")
@@ -3952,6 +3953,57 @@ class RequestHandler(BaseRequestHandler):
 			if city:
 				event.update(city=city, region=region)
 		self.push_chat_event('chat', event)
+
+		self.respond(status='success')
+
+
+	def res_game_event(self):
+		"""An in-game event in one of the player's cities, eg. a nuclear meltdown (the launcher heard it from the SC4MP DLL; see `GameEvent`). The other players online are told right away, so their SC4MP DLL can tell them in game (eg. an angry environment advisor in their open city). It isn't kept in the chat history."""
+
+		if self.guest:
+			self.error("Guests can't report in-game events.")
+
+		event_type = self.headers.get('event')
+		if not GameEvent.is_type(event_type):
+			self.error("Unknown in-game event.")
+
+		city = self.headers.get('city')
+		if not isinstance(city, str) or not city.strip():
+			self.error("Invalid city.")
+
+		# Only one of the player's own cities
+		region = None
+		regions_path = os.path.join(sc4mp_server_path, "Regions")
+		for region_name in os.listdir(regions_path):
+			try:
+				data = load_json(os.path.join(regions_path, region_name, "_Database", "region.json"))
+			except Exception:
+				continue
+			for entry in data.values():
+				if entry is not None and entry.get("owner") == self.user_id and entry.get("city_name") == city:
+					region = region_name
+		if region is None:
+			self.error("That isn't one of your cities.")
+
+		now = time.time()
+		with sc4mp_chat_lock:	# so simultaneous requests can't get past the limit
+			too_soon = now - sc4mp_game_event_times.get((self.user_id, event_type), 0) < GameEvent.TYPES[event_type]['interval']
+			if not too_soon:
+				sc4mp_game_event_times[(self.user_id, event_type)] = now
+		if too_soon:
+			self.error("That was just reported.")
+
+		name = self.get_chat_name(self.user_id)
+		city = self.filter_chat(self.clean_chat_text(city, SC4MP_CHAT_MAX_LENGTH)) or "a city"
+		report(f"{name} ({self.user_id[:8]})'s {GameEvent.TYPES[event_type]['text']} {city} in {region}.")
+
+		sc4mp_event_channel.push(event_type, {	# not in chat, nor its history: it's for the other players' games, right away
+			'user_id': self.user_id,
+			'name': name,
+			'city': city,
+			'region': region,
+			'time': now,
+		})
 
 		self.respond(status='success')
 
