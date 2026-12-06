@@ -513,6 +513,91 @@ def load_json(filename):
 		return {}
 
 
+def check_region_view_images(savegame: SC4Savegame):
+	"""Returns what's wrong with a savegame's region view images (the pictures of the city in the region view, which the API also shows), or `None` if they look right: PNGs as wide as the city's size makes them, as high as that with flat terrain, or up to 128 pixels more for each tile of its size with hills, and all the same size (#297). `get_SC4ReadRegionalCity` must be called first."""
+
+	size = savegame.SC4ReadRegionalCity["citySizeX"]
+	width = 128 * size + 2
+	min_height = 64 * size + 21
+	max_height = min_height + 128 * size
+
+	image_sizes = []
+	for entry in savegame.indexData:
+		if entry["typeID"] != "8a2482b9":
+			continue
+		savegame.file.seek(entry["offset"])	# not compressed, unlike the other subfiles
+		header = savegame.file.read(24)
+		if len(header) < 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
+			return "an image isn't a PNG"
+		image_sizes.append(struct.unpack(">LL", header[16:24]))
+
+	if len(image_sizes) == 0:
+		return "it has none"
+	if len(set(image_sizes)) > 1:
+		return "they aren't all the same size"
+	image_width, image_height = image_sizes[0]
+	if image_width != width or image_height < min_height or image_height > max_height:
+		return f"they're {image_width}x{image_height}, but a city of size {size} needs them {width} wide and {min_height} to {max_height} high"
+
+	return None
+
+
+def write_region_view_images(savegame: SC4Savegame, source: SC4Savegame, filename):
+	"""
+	Writes a copy of `savegame` to `filename`, with its region view images replaced by the ones of `source` (another savegame).
+
+	Every other subfile keeps its bytes, like with `DBPF.write_subfile`: the images and a new index are written after the rest of the file.
+	`write_subfile` itself can't be used, since it replaces one compressed subfile, and the images are several, stored as they are (so they aren't in the directory).
+	"""
+
+	savegame.file.seek(0)
+	original = savegame.file.read()
+
+	if (savegame.indexMajorVersion == 7) and (savegame.indexMinorVersion == 1):
+		id_names = ["typeID", "groupID", "instanceID", "instanceID2"]
+	else:
+		id_names = ["typeID", "groupID", "instanceID"]
+
+	def get_key(entry):
+		return b"".join(bytes.fromhex(entry[name])[::-1] for name in id_names)
+
+	entries = [entry for entry in savegame.indexData if entry["typeID"] != "8a2482b9"]
+	source_entries = [entry for entry in source.indexData if entry["typeID"] == "8a2482b9"]
+
+	# The decompression reads a few bytes past a subfile (see `DBPF.decompress`), so every subfile must still be followed by the same bytes
+	#  -> Otherwise it could decompress differently, and the server compares hashes of decompressed subfiles (eg. `date_subfile_hashes`)
+	#  -> So the subfile at the end of the file is copied to the new end, where it's followed by nothing again
+	#  -> And it also stays where it was, so the subfile before it is followed by the same bytes too
+	last_entry = None
+	for entry in entries:
+		if entry["filesize"] > 0 and entry["offset"] + entry["filesize"] == len(original):
+			last_entry = entry
+	last = b""
+	if last_entry is not None:
+		last = original[last_entry["offset"]:]
+
+	images = b""
+	index = b""
+	for entry in source_entries:
+		source.file.seek(entry["offset"])
+		image = source.file.read(entry["filesize"])
+		index += get_key(entry) + struct.pack("<LL", len(original) + len(images), len(image))
+		images += image
+	index_offset = len(original) + len(images)
+	last_offset = index_offset + (len(source_entries) + len(entries)) * (len(id_names) * 4 + 8)
+	for entry in entries:
+		entry_offset = entry["offset"]
+		if entry is last_entry:
+			entry_offset = last_offset
+		index += get_key(entry) + struct.pack("<LL", entry_offset, entry["filesize"])
+
+	header = bytearray(original[:savegame.header_end])
+	header[36:48] = struct.pack("<LLL", len(source_entries) + len(entries), index_offset, len(index))	# index entries, offset and size
+
+	with open(filename, "wb") as file:
+		file.write(header + original[len(header):] + images + index + last)
+
+
 def set_savegame_data(entry, savegame: SC4Savegame):
 	"""TODO entry values"""
 
@@ -550,6 +635,10 @@ def set_savegame_data(entry, savegame: SC4Savegame):
 	entry["population_density"] = round(entry["population"] / (entry["size"] * entry["size"]))
 	entry["residential_population_density"] = round(entry["residential_population"] / (entry["size"] * entry["size"]))
 	entry["total_funds"] = savegame.cSC4BudgetSimulator["totalFunds"]
+
+	# Flag cities whose region view images look wrong, without refusing them, so a player doesn't lose a city over its picture
+	#  -> What's wrong is logged by the callers, which know the city's region and tile, unlike the temporary file of a push
+	entry["image_valid"] = check_region_view_images(savegame) is None
 
 	# Log mayor name
 	if sc4mp_server_running:
@@ -1599,7 +1688,13 @@ class Server(th.Thread):
 
 				# Set entry values
 				set_savegame_data(entry, savegame)
-					
+
+				# Region view images that look wrong are only flagged here, not replaced like in a push
+				#  -> Savegames on disk only change when a city is pushed or synced, so a host's own savegames (and ones stored before images were checked) stay as they are
+				problem = check_region_view_images(savegame)
+				if problem is not None:
+					print(f"[WARNING] The region view images of {coords} in \"{region}\" look wrong: {problem}.")
+
 				# Reserve tiles which the savegame occupies
 				for offsetX in range(savegameSize):
 					x = savegameX + offsetX
@@ -2372,6 +2467,19 @@ class RegionsManager(th.Thread):
 									if kept_something:
 										savegame.close()
 										savegame = kept_savegame
+
+									# Replace its region view images if they look wrong (see `replace_region_view_images`)
+									#  -> Then, like a savegame the server kept something in, the push is also backed up as it was, and the mayor's launcher downloads the stored one, so their next push is found to start from it (see `sync_neighbors`)
+									#  -> If that fails, the city is stored with the images it was pushed with, and flagged (see `set_savegame_data`)
+									try:
+										patched_savegame = self.replace_region_view_images(save_id, region, coords, savegame)
+									except Exception as e:
+										patched_savegame = None
+										print(f"[WARNING] Unable to replace the region view images of {coords} in \"{region}\": {e!r}")
+									if patched_savegame is not None:
+										savegame.close()
+										savegame = patched_savegame
+										kept_something = True
 									filename = savegame.filename
 
 									# Copy save file from temporary directory to backup directory
@@ -2717,6 +2825,55 @@ class RegionsManager(th.Thread):
 			filename = os.path.join(backup_directory, f"{name}_{number:03}.sc4")	# padded, so _010 sorts after _002
 			number += 1
 		return filename
+
+
+	def replace_region_view_images(self, save_id, region, coords, savegame):
+		"""
+		Returns a copy of a pushed savegame with its region view images replaced, or `None` if they look right or nothing has images to replace them with.
+
+		Wrong images (eg. a capture of a dialog) would be shown in the region view and by the API, but a city isn't refused over its picture.
+		So they're replaced with the ones of the city's newest backup whose images look right, or else of `reset.sc4` (the empty tile).
+		Only the images change: the rest of the savegame is stored as it was pushed.
+		The copy is opened and read before it's returned, so a broken one is never stored.
+		"""
+
+		problem = check_region_view_images(savegame)
+		if problem is None:
+			return None
+		print(f"[WARNING] The region view images of {coords} in \"{region}\" look wrong: {problem}.")
+
+		size = savegame.SC4ReadRegionalCity["citySizeX"]
+		backup_directory = os.path.join(sc4mp_server_path, "Regions", region, "_Backups", coords)
+		source_filenames = []
+		if os.path.isdir(backup_directory):
+			source_filenames = list(reversed(self.get_backup_filenames(backup_directory))) + ["reset.sc4"]
+
+		for source_filename in source_filenames:
+			source_path = os.path.join(backup_directory, source_filename)
+			if not os.path.isfile(source_path):
+				continue
+			patched_filename = os.path.join(sc4mp_server_path, "_Temp", "inbound", save_id, "patched.sc4")
+			with SC4Savegame(source_path, error_callback=show_error) as source:
+				if source.get_SC4ReadRegionalCity()["citySizeX"] != size or check_region_view_images(source) is not None:
+					continue
+				write_region_view_images(savegame, source, patched_filename)
+
+			# Read like a push is, so a copy that's broken isn't stored
+			patched_savegame = SC4Savegame(patched_filename, error_callback=show_error)
+			try:
+				patched_savegame.get_SC4ReadRegionalCity()
+				patched_savegame.get_cSC4BudgetSimulator()
+				patched_savegame.decompress_subfile("2990c1e5")
+				if check_region_view_images(patched_savegame) is not None:
+					raise ServerException("The images weren't replaced.")
+			except Exception:
+				patched_savegame.close()
+				raise
+			report(f"- replaced the region view images of {coords} with the ones of \"{source_filename}\"", self)
+			return patched_savegame
+
+		print(f"[WARNING] No backup of {coords} in \"{region}\", nor its reset.sc4, has region view images that look right, so they aren't replaced.")
+		return None
 
 
 	def sync_neighbors(self, save_id, user_id, region, data, coords, savegame, base_hashcode):

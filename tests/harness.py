@@ -29,6 +29,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zlib
 from pathlib import Path
 
 REPOSITORY_PATH = Path(__file__).resolve().parent.parent
@@ -51,6 +52,7 @@ LOG_HEADING = "The end of the server's log"
 REGION_VIEW_SUBFILE = "ca027edb"
 DATE_SUBFILE = "2990c1e5"
 BUDGET_SUBFILE = "e990be01"
+REGION_VIEW_IMAGE_SUBFILE = "8a2482b9"	# a PNG of the city in the region view, not compressed
 
 # The one of the server's default regions (`resources/Regions.zip`) that has savegames: 6 by 6 large cities, each 4 tiles wide
 DEFAULT_REGION = "Hills"
@@ -452,13 +454,13 @@ class ServerTestCase(unittest.TestCase):
 		return directory
 
 
-def make_savegame(template, destination, x=None, y=None, mode=1, city=None, mayor=None, date=1, edit=None):
+def make_savegame(template, destination, x=None, y=None, mode=1, city=None, mayor=None, date=1, edit=None, images=None):
 	"""
 	Writes a small savegame like `template` (any savegame), with the values the server and the launcher read from it changed.
 
 	`mode` is 1 for a city the player established and 0 for an empty tile. `date` is any number: a different one changes the simulation date subfile, as the game does when the player saves after playing on. `None` keeps a value as it is in `template`. `edit`, if given, changes the region view subfile further: it's called with its data, and returns the new data.
 
-	Only the three subfiles the server and the launcher read are written (uncompressed), so the file is a few KB and isn't a savegame the game could open.
+	Only the three subfiles the server and the launcher read are written (uncompressed), so the file is a few KB and isn't a savegame the game could open. `images` are the data of region view images (see `png`) to add, which are stored as they are. By default, there are four that look right for the template's city size, like in a real savegame, so the server keeps them.
 
 	"""
 
@@ -468,12 +470,15 @@ def make_savegame(template, destination, x=None, y=None, mode=1, city=None, mayo
 			region_view = savegame.decompress_subfile(REGION_VIEW_SUBFILE).read()
 			date_subfile = bytearray(savegame.decompress_subfile(DATE_SUBFILE).read())
 			budget = savegame.decompress_subfile(BUDGET_SUBFILE).read()
+			size = savegame.get_SC4ReadRegionalCity()["citySizeX"]
 
 	region_view = edit_region_view(region_view, x, y, mode, city, mayor)
 	if edit is not None:
 		region_view = edit(region_view)
 	if date is not None:
 		struct.pack_into("<L", date_subfile, len(date_subfile) - 4, date)
+	if images is None:
+		images = [png(128 * size + 2, 64 * size + 21)] * 4	# as wide as the city's size makes them, as high as with flat terrain
 
 	subfiles = [
 		(REGION_VIEW_SUBFILE, region_view),
@@ -491,6 +496,9 @@ def make_savegame(template, destination, x=None, y=None, mode=1, city=None, mayo
 		header = struct.pack("<LH", 9 + len(stored), 0xfb10) + len(data).to_bytes(3, "big")
 		index += bytes.fromhex(type_id)[::-1] + bytes(8) + struct.pack("<LL", HEADER_SIZE + len(body), len(stored))
 		body += header + stored
+	for data in images:
+		index += bytes.fromhex(REGION_VIEW_IMAGE_SUBFILE)[::-1] + bytes(8) + struct.pack("<LL", HEADER_SIZE + len(body), len(data))
+		body += data
 
 	# And the directory, which lists the decompressed size of each compressed subfile, so the server can write the region view of a neighbour's savegame (see `SC4Savegame.write_subfile`)
 	directory = b"".join(bytes.fromhex(type_id)[::-1] + bytes(8) + struct.pack("<L", len(data)) for type_id, data in subfiles)
@@ -499,13 +507,35 @@ def make_savegame(template, destination, x=None, y=None, mode=1, city=None, mayo
 
 	header = b"DBPF" + struct.pack("<LL", 1, 0) + bytes(12)	# identifier, version, reserved
 	header += struct.pack("<LL", 0, 0)	# dates created and modified
-	header += struct.pack("<LLLL", 7, len(subfiles) + 1, HEADER_SIZE + len(body), len(index))	# index version, entries, offset and size
+	header += struct.pack("<LLLL", 7, len(subfiles) + len(images) + 1, HEADER_SIZE + len(body), len(index))	# index version, entries, offset and size
 	header += bytes(16)	# no holes, index minor version
 	header += bytes(32)	# reserved
 
 	Path(destination).write_bytes(header + body + index)
 
 	return Path(destination)
+
+
+def png(width, height):
+	"""Returns a PNG of the given size (black, in grayscale), for region view images."""
+
+	def chunk(chunk_type, data):
+		return struct.pack(">L", len(data)) + chunk_type + data + struct.pack(">L", zlib.crc32(chunk_type + data))
+
+	rows = (b"\x00" + bytes(width)) * height	# each row starts with its filter type
+	return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">LLBBBBB", width, height, 8, 0, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+def read_subfiles(path):
+	"""Returns the subfiles of a savegame as they're stored, by their type, group and instance IDs, to compare savegames subfile by subfile."""
+
+	subfiles = {}
+	with contextlib.redirect_stdout(io.StringIO()):
+		with SC4Savegame(str(path), error_callback=None) as savegame:
+			for entry in savegame.indexData:
+				savegame.file.seek(entry["offset"])
+				subfiles[(entry["typeID"], entry["groupID"], entry["instanceID"])] = savegame.file.read(entry["filesize"])
+	return subfiles
 
 
 def edit_region_view(data, x, y, mode, city, mayor):
