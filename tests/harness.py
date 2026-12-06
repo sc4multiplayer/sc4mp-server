@@ -346,6 +346,13 @@ class ServerProcess:
 			s.chat(message)
 
 
+	def status(self, user_id, password=None, **status):
+		"""Tells the server what a player is doing now, like the launcher does when it changes (eg. `mayor`, and `region` and `coords` for the open city)."""
+
+		with self.connect(user_id, password) as s:
+			s.status(**status)
+
+
 	def subscribe(self, user_id, password=None):
 
 		return Subscription(self, user_id, password)
@@ -367,11 +374,14 @@ class Subscription:
 			raise
 
 
-	def wait_for(self, event_type, timeout=10, **values):
-		"""Returns the first event of a type (and with the given values, eg. `message="hello"`), waiting for it if it wasn't received yet. Fails with the events that were received if it doesn't arrive in time."""
+	def wait_for(self, event_type, timeout=10, since=0, **values):
+		"""Returns the first event of a type (and with the given values, eg. `message="hello"`), waiting for it if it wasn't received yet. Fails with the events that were received if it doesn't arrive in time.
+
+		Only the events after the first `since` are looked at, so a test can wait for one that comes after something it did (eg. `since=len(subscription.events)`).
+		"""
 
 		deadline = time.time() + timeout
-		checked = 0
+		checked = since
 		while True:
 			for event in self.events[checked:]:
 				if event.get("event") == event_type and all(event.get(name) == value for name, value in values.items()):
