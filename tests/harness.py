@@ -248,9 +248,6 @@ class ServerProcess:
 	def restart(self):
 		"""Stops the server cleanly and starts it again with the same files, eg. to check what it keeps across restarts."""
 
-		# The server's threads take up to a tenth of a second to notice it's running, and a server stopped before that never exits
-		time.sleep(0.5)
-
 		self.request_stop()
 		exit_code = self.wait()
 		if exit_code != 0:

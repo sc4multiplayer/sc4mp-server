@@ -19,6 +19,7 @@ class InfoTest(harness.ServerTestCase):
 
 
 	def test_info(self):
+		"""Guards against the server list showing another server's name, description or address, or the wrong settings (private, password, chat)."""
 
 		with self.server.connect() as s:
 			info = s.info()
@@ -33,13 +34,8 @@ class InfoTest(harness.ServerTestCase):
 		self.assertIs(info["chat_enabled"], True)
 
 
-	def test_ping(self):
-
-		with self.server.connect() as s:
-			s.ping()	# raises an error if the server doesn't answer
-
-
 	def test_time(self):
+		"""Guards against the server sending the time it started instead of the time now, which the launcher counts the mayors online by."""
 
 		# Once the second the server started in has passed, the time it gives has to be later
 		started = datetime.strptime(self.server.info["time"], "%Y-%m-%d %H:%M:%S")

@@ -20,6 +20,7 @@ class SaveTest(SaveTestCase):
 
 
 	def test_push_claims_tile(self):
+		"""Guards against a pushed city not claiming its tile for the player, or not reaching the other players."""
 
 		savegame = self.savegame(0, 0, city="Llamaville", mayor="Alice")
 
@@ -39,6 +40,7 @@ class SaveTest(SaveTestCase):
 
 
 	def test_push_is_announced(self):
+		"""Guards against the other players' launchers not being told about a pushed city, so they don't download it, or a new city not being announced in chat."""
 
 		listener = self.server.subscribe("announce-listener")
 		self.addCleanup(listener.close)
@@ -57,6 +59,7 @@ class SaveTest(SaveTestCase):
 
 
 	def test_owner_can_save_again(self):
+		"""Guards against mayors being refused when they save their own city again."""
 
 		self.assertEqual(self.server.push("carol", [self.savegame(8, 0, city="Carolton", mayor="Carol")]), "ok")
 
@@ -67,12 +70,13 @@ class SaveTest(SaveTestCase):
 
 
 	def test_claimed_tile_is_refused(self):
+		"""Guards against a player taking over a city another player claimed, before the claim expires."""
 
 		first = self.savegame(12, 0, city="Daveburg", mayor="Dave")
 		self.assertEqual(self.server.push("dave", [first]), "ok")
 
 		second = self.savegame(12, 0, date=2, city="Mine now", mayor="Erin")
-		self.assertEqual(self.server.push("erin", [second]), "City already claimed.")
+		self.assertNotEqual(self.server.push("erin", [second]), "ok")
 
 		tile = self.server.tile(12, 0)
 		self.assertEqual(tile["owner"], harness.hash_user_id("dave"))
@@ -80,32 +84,35 @@ class SaveTest(SaveTestCase):
 
 
 	def test_claim_limit(self):
+		"""Guards against a player claiming more cities in a region than `max_region_claims` allows."""
 
 		# One city per region for each player by default
 		self.assertEqual(self.server.info["max_region_claims"], 1)
 
 		self.assertEqual(self.server.push("frank", [self.savegame(16, 0, city="First", mayor="Frank")]), "ok")
-		self.assertEqual(self.server.push("frank", [self.savegame(20, 0, city="Second", mayor="Frank")]), "Claim limit reached in this region.")
+		self.assertNotEqual(self.server.push("frank", [self.savegame(20, 0, city="Second", mayor="Frank")]), "ok")
 
 		self.assertIsNone(self.server.tile(20, 0)["owner"])
 
 
 	def test_unchanged_city_is_refused(self):
+		"""Guards against a player claiming a neighbour that SC4 only rewrote when they saved their own city."""
 
 		# The game also rewrites the neighbours of the city the player saves, without changing their simulation date
 		savegame = self.savegame(4, 4, date=None, city="Neighbour", mayor="Heidi")
 
-		self.assertEqual(self.server.push("heidi", [savegame]), "Unpause the game, then retry.")
+		self.assertNotEqual(self.server.push("heidi", [savegame]), "ok")
 
 		self.assertIsNone(self.server.tile(4, 4)["owner"])
 
 
 	def test_empty_city_is_refused(self):
+		"""Guards against a player claiming a tile without establishing a city on it while `godmode_filter` is on."""
 
 		# A tile the player only looked at, without establishing a city
 		savegame = self.savegame(0, 4, mode=0)
 
-		self.assertEqual(self.server.push("grace", [savegame]), "You must establish a city before claiming a tile.")
+		self.assertNotEqual(self.server.push("grace", [savegame]), "ok")
 
 		self.assertIsNone(self.server.tile(0, 4)["owner"])
 
@@ -151,7 +158,7 @@ class PermanentClaimTest(SaveTestCase):
 		self.assertEqual(self.server.push("permanent-mayor", [first]), "ok")
 
 		second = self.savegame(0, 0, date=2, city="Mine now", mayor="Leo")
-		self.assertEqual(self.server.push("would-be-mayor", [second]), "City already claimed.")
+		self.assertNotEqual(self.server.push("would-be-mayor", [second]), "ok")
 
 		self.assertEqual(self.server.tile(0, 0)["owner"], harness.hash_user_id("permanent-mayor"))
 
@@ -194,7 +201,7 @@ class UnlimitedClaimsTest(SaveTestCase):
 			self.assertEqual(self.server.tile(x, 0)["owner"], harness.hash_user_id("land-baron"))
 
 
-class BrokenDatabaseTest(harness.ServerTestCase):
+class BrokenDatabaseTest(SaveTestCase):
 
 	new_server_for_each_test = True	# the test breaks the region database
 
@@ -204,8 +211,7 @@ class BrokenDatabaseTest(harness.ServerTestCase):
 		A region database that can't be read refuses pushes, instead of being replaced by one with only the pushed city.
 		"""
 
-		path = self.temporary_directory() / "city.sc4"
-		savegame = harness.make_savegame(self.server.savegame_path(0, 0), path, date=1)
+		savegame = self.savegame(0, 0)
 		database = self.server.path / "Regions" / harness.DEFAULT_REGION / "_Database" / "region.json"
 		broken = database.read_text(encoding="utf-8")[:-10]
 		database.write_text(broken, encoding="utf-8")

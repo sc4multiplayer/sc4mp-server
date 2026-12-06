@@ -1,9 +1,7 @@
 """Stopping the server: it exits cleanly, with what it knew about its players written to its databases."""
 
-import hashlib
 import os
 import signal
-import time
 import unittest
 
 import harness
@@ -16,9 +14,6 @@ class ShutdownTest(harness.ServerTestCase):
 
 	def log_in(self):
 		"""Changes the databases right before the server is stopped. Returns the user's name on the server and their token."""
-
-		# The server's threads take up to a tenth of a second to notice it's running, and a server stopped before that never exits
-		time.sleep(0.5)
 
 		with self.server.connect("shutdown-user") as s:
 			return harness.hash_user_id("shutdown-user"), s.token("shutdown-user")
@@ -39,6 +34,7 @@ class ShutdownTest(harness.ServerTestCase):
 
 	@unittest.skipIf(os.name == "nt", "Windows has no SIGTERM")
 	def test_sigterm(self):
+		"""Guards against a server stopped with SIGTERM never exiting, or losing what it knew about its players."""
 
 		# eg. `docker stop`, or stopping a service
 		login = self.log_in()
@@ -49,6 +45,7 @@ class ShutdownTest(harness.ServerTestCase):
 
 	@unittest.skipIf(os.name == "nt", "can't be sent to just the server on Windows")
 	def test_ctrl_c(self):
+		"""Guards against a server stopped with Ctrl+C never exiting, or losing what it knew about its players."""
 
 		login = self.log_in()
 		self.server.process.send_signal(signal.SIGINT)
@@ -57,6 +54,7 @@ class ShutdownTest(harness.ServerTestCase):
 
 
 	def test_stop_request(self):
+		"""Guards against a server asked to stop by `--stop` never exiting, or losing what it knew about its players."""
 
 		# What `--stop` (and `stop.bat`) asks a running server to do
 		login = self.log_in()

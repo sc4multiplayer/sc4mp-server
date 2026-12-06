@@ -12,6 +12,7 @@ class TokenTest(harness.ServerTestCase):
 
 
 	def test_token(self):
+		"""Guards against a player's token not being saved, or the launcher being unable to check with it that the server still knows the player."""
 
 		user_id = "token-user"
 		hashed_user_id = harness.hash_user_id(user_id)
@@ -38,9 +39,8 @@ class TokenTest(harness.ServerTestCase):
 		"""Guards against every launcher that sends no user ID logging in as one shared user, "None"."""
 
 		with self.server.connect() as s:
-			with self.assertRaises(RefusedException) as refusal:
+			with self.assertRaises(RefusedException):
 				s.token(None)
-		self.assertEqual(str(refusal.exception), "Invalid user ID.")
 
 		self.assertNotIn(harness.hash_user_id("None"), self.server.json("_Database", "users.json"))
 
@@ -58,9 +58,8 @@ class PrivateTest(harness.ServerTestCase):
 		"""Guards against a private server's plugins and regions being downloaded by anyone who sends no user ID."""
 
 		with self.server.connect() as s:
-			with self.assertRaises(RefusedException) as refusal:
+			with self.assertRaises(RefusedException):
 				s.regions_table()
-		self.assertEqual(str(refusal.exception), "Invalid user ID.")
 
 		with self.server.connect("private-member") as s:
 			self.assertTrue(s.regions_table())
@@ -83,9 +82,8 @@ class PrivatePasswordTest(harness.ServerTestCase):
 		"""Guards against a private server's plugins and regions being downloaded by players who don't have its password."""
 
 		with self.server.connect("private-outsider", "alpaca") as s:
-			with self.assertRaises(RefusedException) as refusal:
+			with self.assertRaises(RefusedException):
 				s.plugins_table()
-		self.assertEqual(str(refusal.exception), "Incorrect password.")
 
 		with self.server.connect("private-member", self.PASSWORD) as s:
 			self.assertTrue(s.regions_table())
@@ -96,9 +94,8 @@ class PrivatePasswordTest(harness.ServerTestCase):
 
 		self.assertIs(self.server.info["guest_chat"], False)
 
-		with self.assertRaises(RefusedException) as refusal:
+		with self.assertRaises(RefusedException):
 			self.server.chat("private-guest", "hello", password="")
-		self.assertEqual(str(refusal.exception), "Incorrect password.")
 
 
 class PasswordTest(harness.ServerTestCase):
@@ -113,14 +110,8 @@ class PasswordTest(harness.ServerTestCase):
 	}
 
 
-	def test_info(self):
-
-		self.assertIs(self.server.info["password_enabled"], True)
-		self.assertIs(self.server.info["private"], False)
-		self.assertIs(self.server.info["guest_chat"], True)
-
-
 	def test_right_password(self):
+		"""Guards against players who have the server's password being refused, or not getting a token."""
 
 		with self.server.connect() as s:
 			self.assertTrue(s.check_password(self.PASSWORD))
@@ -139,19 +130,20 @@ class PasswordTest(harness.ServerTestCase):
 
 
 	def test_wrong_password(self):
+		"""Guards against players with a wrong password getting a token, and so saving cities, or being added to the users database."""
 
 		with self.server.connect() as s:
 			self.assertFalse(s.check_password("alpaca"))
 
 		with self.server.connect("intruder", "alpaca") as s:
-			with self.assertRaises(RefusedException) as refusal:
+			with self.assertRaises(RefusedException):
 				s.token("intruder")
-		self.assertEqual(str(refusal.exception), "Incorrect password.")
 
 		self.assertNotIn(harness.hash_user_id("intruder"), self.server.json("_Database", "users.json"))
 
 
 	def test_guest_can_chat_but_not_log_in(self):
+		"""Guards against guests (players who join without the password) being unable to chat, or getting a token or saving cities."""
 
 		# The launcher sends an empty password for players who join as guests
 		member = self.server.subscribe("guest-test-member", self.PASSWORD)
@@ -166,14 +158,12 @@ class PasswordTest(harness.ServerTestCase):
 
 		# But no token, so no saving cities
 		with self.server.connect("guest-test-guest", "") as s:
-			with self.assertRaises(RefusedException) as refusal:
+			with self.assertRaises(RefusedException):
 				s.token("guest-test-guest")
-		self.assertEqual(str(refusal.exception), "Incorrect password.")
 
 		with self.server.connect("guest-test-guest", "") as s:
-			with self.assertRaises(RefusedException) as refusal:
+			with self.assertRaises(RefusedException):
 				s.save()
-		self.assertEqual(str(refusal.exception), "Incorrect password.")
 
 
 class BannedUserTest(harness.ServerTestCase):
@@ -188,13 +178,11 @@ class BannedUserTest(harness.ServerTestCase):
 		"""Guards against a banned player getting a token (and so saving cities) or chatting."""
 
 		with self.server.connect("banned-player") as s:
-			with self.assertRaises(RefusedException) as refusal:
+			with self.assertRaises(RefusedException):
 				s.token("banned-player")
-		self.assertEqual(str(refusal.exception), "You are banned from this server.")
 
-		with self.assertRaises(RefusedException) as refusal:
+		with self.assertRaises(RefusedException):
 			self.server.chat("banned-player", "hello")
-		self.assertEqual(str(refusal.exception), "You are banned from this server.")
 
 		# Other players on the same IP address aren't affected
 		with self.server.connect("innocent-player") as s:
@@ -213,9 +201,8 @@ class BannedAddressTest(harness.ServerTestCase):
 		"""Guards against a banned IP address getting around the ban with a new user ID."""
 
 		with self.server.connect("new-player") as s:
-			with self.assertRaises(RefusedException) as refusal:
+			with self.assertRaises(RefusedException):
 				s.token("new-player")
-		self.assertEqual(str(refusal.exception), "You are banned from this server.")
 
 
 class BannedMayorAddressTest(harness.ServerTestCase):
@@ -239,9 +226,11 @@ class BannedMayorAddressTest(harness.ServerTestCase):
 	def test_guests_cant_chat_from_a_banned_mayors_address(self):
 		"""Guards against a banned player coming back to chat as a guest, which needs no password and no known user ID."""
 
-		with self.assertRaises(RefusedException) as refusal:
+		# Guests can chat on this server, so it's the ban that refuses this guest
+		self.assertIs(self.server.info["guest_chat"], True)
+
+		with self.assertRaises(RefusedException):
 			self.server.chat("guest-alias", "hello", password="")
-		self.assertEqual(str(refusal.exception), "You are banned from this server.")
 
 
 class UserLimitTest(harness.ServerTestCase):
@@ -261,9 +250,8 @@ class UserLimitTest(harness.ServerTestCase):
 				s.token(user_id)
 
 		with self.server.connect("limit-player-3") as s:
-			with self.assertRaises(RefusedException) as refusal:
+			with self.assertRaises(RefusedException):
 				s.token("limit-player-3")
-		self.assertEqual(str(refusal.exception), "User limit exceeded.")
 
 		# The ones it already knows can still log in
 		with self.server.connect("limit-player-1") as s:

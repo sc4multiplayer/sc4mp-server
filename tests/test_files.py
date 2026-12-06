@@ -28,6 +28,7 @@ class FilesTest(harness.ServerTestCase):
 
 
 	def test_plugins(self):
+		"""Guards against the plugins the launcher downloads when the player joins not being the files in the server's `Plugins` folder."""
 
 		expected_files = harness.files_on_disk(self.server.path / "Plugins")
 
@@ -36,6 +37,7 @@ class FilesTest(harness.ServerTestCase):
 
 
 	def test_regions(self):
+		"""Guards against the regions the launcher downloads not being the files in the server's `Regions` folder, or its savegame backups being sent too."""
 
 		# The savegame backups stay on the server
 		expected_files = harness.files_on_disk(self.server.path / "Regions", skip=["_Backups"])
