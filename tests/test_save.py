@@ -1,8 +1,11 @@
 """Save pushes: what the launcher sends when a player saves a city, and the rules for claiming tiles."""
 
+import json
+import struct
 import unittest
 
 import harness
+from core.networking import RefusedException
 
 
 class SaveTestCase(harness.ServerTestCase):
@@ -108,6 +111,112 @@ class SaveTest(SaveTestCase):
 		self.assertEqual(self.server.push("grace", [savegame]), "You must establish a city before claiming a tile.")
 
 		self.assertIsNone(self.server.tile(0, 4)["owner"])
+
+
+	def test_locked_tile_is_refused(self):
+		"""Guards against players claiming a tile the host locked in the region database."""
+
+		# Hosts lock a tile by setting "locked" on its entry, and the server reads the region database again for each push
+		path = self.server.path / "Regions" / harness.DEFAULT_REGION / "_Database" / "region.json"
+		database = self.server.region_database()
+		database["8_4"]["locked"] = True
+		path.write_text(json.dumps(database), encoding="utf-8")
+
+		self.assertNotEqual(self.server.push("locked-out", [self.savegame(8, 4, city="Forbidden", mayor="Lena")]), "ok")
+
+		self.assertIsNone(self.server.tile(8, 4)["owner"])
+
+
+	def test_city_outside_the_region_is_refused(self):
+		"""Guards against a city placed outside the region's map (`config.bmp`), where the region has no tiles for it."""
+
+		# The region is 24 tiles wide, so this city is just past its east edge
+		path = self.temporary_directory() / "city.sc4"
+		savegame = harness.make_savegame(self.server.savegame_path(20, 4), path, x=24, city="Atlantis", mayor="Max")
+
+		self.assertNotEqual(self.server.push("out-of-bounds", [savegame]), "ok")
+
+		self.assertNotIn("24_4", self.server.region_database())
+
+
+	def test_city_of_another_size_is_refused(self):
+		"""Guards against a city of another size than its tile's, which would overlap its neighbours or leave a gap between them."""
+
+		# A city 2 tiles wide on a tile for one 4 tiles wide. Its size is after the version and the location in the region view
+		def two_tiles_wide(region_view):
+			return region_view[:12] + struct.pack("<LL", 2, 2) + region_view[20:]
+
+		savegame = self.savegame(12, 4, city="Smallville", mayor="Nora", edit=two_tiles_wide)
+
+		self.assertNotEqual(self.server.push("small-mayor", [savegame]), "ok")
+
+		self.assertIsNone(self.server.tile(12, 4)["owner"])
+
+
+	def test_too_many_files_are_refused(self):
+		"""Guards against a push of more savegames than SC4 writes when a city is saved, which the server would receive and open all at once."""
+
+		# The saved city, with copies of a neighbour that would otherwise be dropped (they don't border each other) and the city taken
+		city = self.savegame(16, 4, city="Crowdville", mayor="Olga")
+		neighbour = self.savegame(20, 4, date=None)
+
+		self.assertNotEqual(self.server.push("crowd-mayor", [city] + [neighbour] * 17), "ok")
+
+		self.assertIsNone(self.server.tile(16, 4)["owner"])
+
+
+	def test_file_too_large_is_refused(self):
+		"""Guards against a player filling the server's disk with a huge savegame, which would otherwise be stored like any other."""
+
+		# A savegame the server would take, made just over the limit of 500 MB with zeros after its end, which aren't read
+		savegame = self.savegame(0, 8, city="Bigtown", mayor="Paul")
+		with open(savegame, "r+b") as file:
+			file.truncate(500_000_001)
+
+		self.assertNotEqual(self.server.push("big-mayor", [savegame]), "ok")
+
+		self.assertIsNone(self.server.tile(0, 8)["owner"])
+
+
+	def test_outdated_launcher_is_refused(self):
+		"""Guards against a launcher of an older minor version than the server's, which may not send what the server reads, saving cities."""
+
+		major, minor, patch = (int(part) for part in self.server.version.split("."))
+
+		with self.server.connect("outdated-launcher") as s:
+			s.set_headers(version=f"{major}.{minor - 1}.{patch}")
+			with self.assertRaises(RefusedException):
+				s.save()
+
+
+class MultiCityPushTest(SaveTestCase):
+	"""Pushes of several savegames at once, which older launchers make when SC4 also rewrites the neighbours of the city the player saved."""
+
+
+	def test_only_the_saved_city_is_taken(self):
+		"""Guards against a neighbour SC4 rewrote being claimed or stored with the saved city, or the push being refused."""
+
+		# SC4 rewrites a neighbour without changing its simulation date
+		city = self.savegame(4, 4, city="Middleton", mayor="Quinn")
+		neighbour = self.savegame(0, 4, date=None)
+
+		self.assertEqual(self.server.push("multi-mayor", [neighbour, city]), "ok")
+
+		self.assertEqual(self.server.tile(4, 4)["owner"], harness.hash_user_id("multi-mayor"))
+		self.assertIsNone(self.server.tile(0, 4)["owner"])
+		self.assertNotEqual(self.server.tile(0, 4)["hashcode"], harness.md5(neighbour))
+
+
+	def test_cities_that_dont_border_each_other_are_refused(self):
+		"""Guards against a push of cities SC4 can't have saved together, since it only rewrites the neighbours of the city it saves."""
+
+		# The other city is unchanged, so without the check that they border each other, the check of the dates would take the first one
+		city = self.savegame(12, 12, city="Island", mayor="Rita")
+		other = self.savegame(20, 20, date=None)
+
+		self.assertNotEqual(self.server.push("island-mayor", [city, other]), "ok")
+
+		self.assertIsNone(self.server.tile(12, 12)["owner"])
 
 
 class ExpiringClaimTest(SaveTestCase):
