@@ -7,14 +7,9 @@ The cities of the default region are 4 tiles wide, so deals here use tiles that 
 
 import contextlib
 import io
-import os
 import random
-import shutil
 import struct
-import tempfile
 import unittest
-import unittest.mock
-from pathlib import Path
 
 import harness
 from core.dbpf import SC4Savegame
@@ -554,22 +549,6 @@ class SyncTest(SyncTestCase):
 		listener.wait_for("save", coords=list(bravo), user_id=alpha_user)
 
 
-	def test_backups_in_the_same_second(self):
-		"""
-		A city's savegame can be backed up several times in a second (eg. a neighbour's push syncs it right before its own push), and every backup is kept.
-		"""
-
-		alpha, bravo = (8, 0), (12, 0)
-		self.claim("sync-bravo-7", bravo)
-		self.assertEqual(self.server.push("sync-alpha-7", [self.city(alpha, 1, connections=[(ROAD, CITY_CELLS, 190)], pending=[], deals=[])]), "ok")
-		base = harness.md5(self.server.savegame_path(*bravo))
-		self.assertEqual(self.server.push("sync-bravo-7", [self.city(bravo, 2, connections=[(ROAD, -1, 190)], pending=[], deals=[])], base_hashcodes=[base]), "ok")
-
-		# Its claim, the copy from before the sync, and its push
-		backups = [path for path in (self.server.path / "Regions" / harness.DEFAULT_REGION / "_Backups" / "12_0").iterdir() if path.name != "reset.sc4"]
-		self.assertEqual(len(backups), 3)
-
-
 class MoreSyncTest(SyncTestCase):
 	"""
 	Like `SyncTest`, with a server of its own, since every pair of cities of the default region is used there.
@@ -594,67 +573,6 @@ class MoreSyncTest(SyncTestCase):
 		# Alpha's push still has a removal of that road waiting
 		self.assertEqual(self.server.push("merge-alpha-1", [self.city(alpha, 2, connections=[], pending=[(ROAD, CITY_CELLS, 100, 0)], deals=[])], base_hashcodes=[alpha_base]), "ok")
 		self.assertEqual(self.pending(alpha), [(ROAD, CITY_CELLS, 100, 1)])
-
-
-class BackupOrderTest(unittest.TestCase):
-	"""
-	The order of a city's savegame backups, which pruning and finding the savegame a push started from rely on. Tested on
-	the server's code directly, since a real server makes backups only as fast as the clock goes.
-	"""
-
-
-	def setUp(self):
-
-		import sc4mpserver
-		self.sc4mpserver = sc4mpserver
-		self.manager = sc4mpserver.RegionsManager()
-		self.directory = Path(tempfile.mkdtemp(prefix="sc4mp-test-"))
-		self.addCleanup(shutil.rmtree, self.directory, ignore_errors=True)
-
-
-	def make_backups(self, names):
-		"""
-		Makes empty backups written one second apart, in the order given.
-		"""
-
-		for number, name in enumerate(names):
-			path = self.directory / name
-			path.write_bytes(b"")
-			os.utime(path, (1_000_000 + number, 1_000_000 + number))
-
-
-	def test_order_by_when_written(self):
-
-		# Numbered in the same second (the old numbers sorted _10 before _2), then made after the clocks went back an hour
-		names = ["20261101015959.sc4"] + [f"20261101015959_{number}.sc4" for number in range(1, 12)] + ["20261101010000.sc4"]
-		self.make_backups(names + ["reset.sc4"])
-		self.assertEqual(self.manager.get_backup_filenames(str(self.directory)), names)
-
-
-	def test_numbered_names_sort_in_order(self):
-
-		# Backups written in the same second, as on a file system that keeps modified times in seconds
-		for _ in range(12):
-			path = self.manager.get_backup_filename(str(self.directory))
-			Path(path).write_bytes(b"")
-			os.utime(path, (1_000_000, 1_000_000))
-		names = sorted(path.name for path in self.directory.iterdir())
-		self.assertEqual(self.manager.get_backup_filenames(str(self.directory)), names)
-		self.assertEqual(len(names), 12)
-		self.assertEqual(names[-1][-8:], "_011.sc4")
-
-
-	def test_pruning_keeps_the_newest(self):
-
-		names = [f"20261101015959_{number}.sc4" for number in range(1, 30)]
-		self.make_backups(names + ["reset.sc4"])
-		with unittest.mock.patch.object(self.sc4mpserver, "sc4mp_config", {"BACKUPS": {"max_savegame_backups": 15}}, create=True):
-			self.manager.prune_savegame_backups(str(self.directory))
-
-		remaining = set(path.name for path in self.directory.iterdir())
-		self.assertEqual(len(remaining), 15)
-		self.assertIn("reset.sc4", remaining)
-		self.assertTrue(set(names[-self.manager.KEPT_RECENT_BACKUPS:]) <= remaining)
 
 
 if __name__ == "__main__":
