@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import ctypes
 import hashlib
 import inspect
@@ -7,6 +8,7 @@ import json
 import os
 import random
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -41,7 +43,8 @@ from core.database import Database
 from core.dbpf import SC4Savegame
 from core.events import EventChannel
 from core.networking import ClientSocket, ServerSocket, BaseRequestHandler, \
-	NetworkException, ConnectionClosedException, COMMAND_SUBSCRIBE, COMMAND_CHAT
+	NetworkException, ConnectionClosedException, COMMAND_SUBSCRIBE, COMMAND_CHAT, \
+	server_tls_context
 from core.util import *
 
 # Globals
@@ -155,6 +158,8 @@ sc4mp_request_threads_lock = th.Lock()	# the count is changed by the accept loop
 
 sc4mp_system_tray_icon_manager = None
 sc4mp_last_save = None
+
+sc4mp_tls_context = None	# stays `None` if the certificate can't be loaded, so launchers fall back to plain connections
 
 
 # Functions
@@ -489,6 +494,84 @@ def file_md5(file):
 	for chunk in iter(lambda: file.read(4096), b""):
 		hash_md5.update(chunk)
 	return hash_md5.hexdigest()
+
+
+def generate_certificate(certfile, keyfile):
+	"""Creates a self-signed TLS certificate with a new 2048-bit RSA key. Python's `ssl` module can use certificates but not create them, so this builds one by hand. Launchers don't verify it with a certificate authority, only remember its fingerprint (trust on first use), so it only has to be valid enough for OpenSSL to load."""
+
+	def der(tag, content):
+		length = len(content)
+		if length < 0x80:
+			return bytes([tag, length]) + content
+		length_bytes = length.to_bytes((length.bit_length() + 7) // 8, "big")
+		return bytes([tag, 0x80 | len(length_bytes)]) + length_bytes + content
+
+	def der_int(n):
+		return der(0x02, n.to_bytes(n.bit_length() // 8 + 1, "big"))	# a leading zero byte keeps it positive
+
+	def der_seq(*items):
+		return der(0x30, b"".join(items))
+
+	def der_oid(oid_hex):
+		return der(0x06, bytes.fromhex(oid_hex))
+
+	def is_probable_prime(n):
+		for p in [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37]:
+			if n % p == 0:
+				return False
+		d = n - 1
+		r = 0
+		while d % 2 == 0:
+			d //= 2
+			r += 1
+		for _ in range(40):	# Miller-Rabin
+			x = pow(secrets.randbelow(n - 3) + 2, d, n)
+			if x == 1 or x == n - 1:
+				continue
+			for _ in range(r - 1):
+				x = pow(x, 2, n)
+				if x == n - 1:
+					break
+			if x != n - 1:
+				return False
+		return True
+
+	def random_prime(bits):
+		while True:
+			n = secrets.randbits(bits) | (3 << (bits - 2)) | 1	# the top two bits make the product exactly twice as long
+			if n % 65537 != 1 and is_probable_prime(n):
+				return n
+
+	def pem(label, data):
+		b64 = base64.b64encode(data).decode()
+		lines = [b64[i:i + 64] for i in range(0, len(b64), 64)]
+		return f"-----BEGIN {label}-----\n" + "\n".join(lines) + f"\n-----END {label}-----\n"
+
+	e = 65537
+	p = random_prime(1024)
+	q = random_prime(1024)
+	n = p * q
+	d = pow(e, -1, (p - 1) * (q - 1))
+
+	sha256_with_rsa = der_seq(der_oid("2a864886f70d01010b"), der(0x05, b""))
+	name = der_seq(der(0x31, der_seq(der_oid("550403"), der(0x0c, b"SC4MP Server"))))	# CN=SC4MP Server
+	validity = der_seq(der(0x17, b"000101000000Z"), der(0x18, b"99991231235959Z"))	# no expiry, since it's pinned rather than renewed
+	public_key = der_seq(der_seq(der_oid("2a864886f70d010101"), der(0x05, b"")), der(0x03, b"\x00" + der_seq(der_int(n), der_int(e))))
+	tbs = der_seq(der(0xa0, der_int(2)), der_int(secrets.randbits(64) | 1), sha256_with_rsa, name, validity, name, public_key)
+
+	# PKCS #1 v1.5 signature of the SHA-256 hash
+	digest_info = der_seq(der_seq(der_oid("608648016503040201"), der(0x05, b"")), der(0x04, hashlib.sha256(tbs).digest()))
+	padded = b"\x00\x01" + b"\xff" * (256 - 3 - len(digest_info)) + b"\x00" + digest_info
+	signature = pow(int.from_bytes(padded, "big"), d, n).to_bytes(256, "big")
+
+	certificate = der_seq(tbs, sha256_with_rsa, der(0x03, b"\x00" + signature))
+	private_key = der_seq(*[der_int(x) for x in [0, n, e, d, p, q, d % (p - 1), d % (q - 1), pow(q, -1, p)]])
+
+	# Only readable by the user running the server
+	with open(os.open(keyfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as file:
+		file.write(pem("RSA PRIVATE KEY", private_key))
+	with open(certfile, "w") as file:
+		file.write(pem("CERTIFICATE", certificate))
 
 
 def create_empty_json(filename):
@@ -1046,6 +1129,7 @@ class Server(th.Thread):
 		self.prep_events()
 		self.prep_stop_requests()
 		self.prep_updates()
+		self.prep_tls()
 		# self.prep_upnp()
 
 	
@@ -1775,6 +1859,26 @@ class Server(th.Thread):
 		# Message of the day, shown again every `chat_motd_interval` minutes
 		if sc4mp_config["CHAT"]["chat_motd"] and sc4mp_config["CHAT"]["chat_motd_interval"]:
 			MotdManager().start()
+
+
+	def prep_tls(self):
+
+		if sc4mp_nostart:
+			return
+
+		report("Preparing TLS...")
+
+		certfile = os.path.join(sc4mp_server_path, "_Database", "tls_certificate.pem")
+		keyfile = os.path.join(sc4mp_server_path, "_Database", "tls_key.pem")
+
+		global sc4mp_tls_context
+		try:
+			if not (os.path.exists(certfile) and os.path.exists(keyfile)):
+				report("- generating a certificate...")
+				generate_certificate(certfile, keyfile)
+			sc4mp_tls_context = server_tls_context(certfile, keyfile)
+		except Exception as e:
+			show_error(f"Failed to prepare TLS, so connections won't be encrypted.\n\n{e}")
 
 
 	def prep_upnp(self):
@@ -3333,6 +3437,10 @@ class RequestHandler(BaseRequestHandler):
 			try:
 
 				sc4mp_server.log_client(self.c)
+
+				# Launchers from before TLS send plain messages, so connections are only wrapped in TLS when the launcher starts with a handshake
+				if sc4mp_tls_context and self.c.tls_requested():
+					self.c = self.c.start_tls(sc4mp_tls_context, server_side=True)
 
 				self.recv_request()
 				self.waiting = False
