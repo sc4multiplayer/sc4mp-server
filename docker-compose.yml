@@ -4,9 +4,9 @@ services:
     ports:
       - "7240:7240"
     volumes:
-      # Create ./data before the first start; the server runs as user ID 1000 and must be able to write to it
+      # The server runs as user ID 1000, and is given any files in ./data that belong to someone else when the container starts
       - ./data:/data
-    # Or run the server as your own user (`id -u` and `id -g`)
+    # Or run the server as your own user (`id -u` and `id -g`) to leave ./data as it is; it must be writable by that user
     # user: "1000:1000"
     environment:
       # Any config option can be set with SC4MP_<SECTION>_<OPTION>

@@ -25,10 +25,16 @@ VOLUME /data
 
 EXPOSE 7240
 
-USER sc4mp
-
 # Pings the server on the port from `SC4MP_NETWORK_PORT` or `serverconfig.ini` (pings aren't logged)
 HEALTHCHECK --interval=30s --timeout=5s --start-period=120s \
 	CMD python -c "import configparser, os; from core.networking import ClientSocket; c = configparser.RawConfigParser(); c.read('/data/serverconfig.ini'); ClientSocket(('127.0.0.1', int(os.environ.get('SC4MP_NETWORK_PORT', c.get('NETWORK', 'port', fallback=7240)))), 5).ping()"
+
+# Starts as root only to give the server's user the files in /data that belong to someone else, then runs the server as that user
+#  -> files added with `docker cp` belong to root, and so does a host folder that Docker creates for `-v`
+#  -> the server couldn't write to them, so it would stop at startup and the container would restart over and over
+#  -> `chown -h` changes a link itself rather than the file it points to, so a link in /data can't hand over a file outside it
+#  -> `exec setpriv` replaces the shell with the server, so the server still gets the signal from `docker stop`
+#  -> started with `--user`, the container isn't root, so nothing is changed and the server runs as that user
+ENTRYPOINT ["sh", "-c", "if [ \"$(id -u)\" = 0 ]; then find /data ! -user sc4mp -exec chown -h sc4mp:sc4mp {} +; exec setpriv --reuid=sc4mp --regid=sc4mp --init-groups \"$@\"; fi; exec \"$@\"", "sh"]
 
 CMD ["python", "sc4mpserver.py", "--server-path", "/data", "--skip-update"]
