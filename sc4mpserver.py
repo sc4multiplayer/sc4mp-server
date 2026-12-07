@@ -1603,6 +1603,8 @@ class Server(th.Thread):
 				#  -> Every savegame stored after this adds its own hash, and its backups are copies of it, so this is only needed once
 				#  -> Reading every backup on every startup would be slow on a big server (thousands of tiles, each with up to `max_savegame_backups`)
 				#  -> A backup that can't be read is skipped, since it only adds to the check, and the server must still start
+				#  -> Temporary: only servers upgrading from a version without it (or restoring a server backup made by one) have the old hashes,
+				#     so it can be removed once those upgrades are rare
 				if not entry.get("backup_dates_hashed", False):
 					backup_directory = os.path.join(region_directory, "_Backups", coords)
 					backup_filenames = []
