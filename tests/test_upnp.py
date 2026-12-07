@@ -21,10 +21,12 @@ class FakeRouter:
 	A router with UPnP on this computer: it answers UPnP discovery, describes itself and forwards ports (only on paper), and records what it's asked.
 
 	`service` is the UPnP service it forwards ports with: "WANIPConnection", or "WANPPPConnection" like DSL routers. With `answer_discovery` false, it never answers discovery, like a network without a router with UPnP. `refuse` is a UPnP error it refuses every forwarding with (eg. 606 for a router that doesn't let UPnP change its settings), `permanent_only` makes it refuse forwardings that end after a while (error 725), and `refuse_again` makes it refuse to forward a port it already forwards, even to the same computer (error 718), as some routers do. `forwarded_to` is a computer it already forwards every port to.
+
+	Like a device on the network that only pretends to be a router: `location_host` is the host its answers to discovery give for its description (eg. "localhost", which isn't the address it answers from), `control_url` the control URL its description gives, and `slow` makes it send its description a byte at a time.
 	"""
 
 
-	def __init__(self, service="WANIPConnection", answer_discovery=True, refuse=None, permanent_only=False, refuse_again=False, forwarded_to=None):
+	def __init__(self, service="WANIPConnection", answer_discovery=True, refuse=None, permanent_only=False, refuse_again=False, forwarded_to=None, location_host=harness.HOST, control_url="/ctl/Conn", slow=False):
 
 		self.service_type = f"urn:schemas-upnp-org:service:{service}:1"
 		self.answer_discovery = answer_discovery
@@ -32,6 +34,8 @@ class FakeRouter:
 		self.permanent_only = permanent_only
 		self.refuse_again = refuse_again
 		self.forwarded_to = forwarded_to
+		self.control_url = control_url
+		self.slow = slow
 
 		self.searches = []	# the discovery requests it received
 		self.requests = []	# the UPnP actions it was sent: (action, its values by name, the address it came from)
@@ -45,7 +49,7 @@ class FakeRouter:
 
 		self.http = http.server.ThreadingHTTPServer((harness.HOST, 0), FakeRouterRequestHandler)
 		self.http.router = self
-		self.location = f"http://{harness.HOST}:{self.http.server_address[1]}/rootDesc.xml"
+		self.location = f"http://{location_host}:{self.http.server_address[1]}/rootDesc.xml"
 
 		self.running = True
 		self.threads = [
@@ -132,7 +136,7 @@ class FakeRouter:
 			"<deviceList><device><deviceType>urn:schemas-upnp-org:device:WANDevice:1</deviceType>"
 			"<serviceList><service><serviceType>urn:schemas-upnp-org:service:WANCommonInterfaceConfig:1</serviceType><serviceId>urn:upnp-org:serviceId:WANCommonIFC1</serviceId><controlURL>/ctl/CmnIfCfg</controlURL><eventSubURL>/evt/CmnIfCfg</eventSubURL><SCPDURL>/WANCfg.xml</SCPDURL></service></serviceList>"
 			"<deviceList><device><deviceType>urn:schemas-upnp-org:device:WANConnectionDevice:1</deviceType>"
-			f"<serviceList><service><serviceType>{self.service_type}</serviceType><serviceId>urn:upnp-org:serviceId:WANConn1</serviceId><controlURL>/ctl/Conn</controlURL><eventSubURL>/evt/Conn</eventSubURL><SCPDURL>/WANConn.xml</SCPDURL></service></serviceList>"
+			f"<serviceList><service><serviceType>{self.service_type}</serviceType><serviceId>urn:upnp-org:serviceId:WANConn1</serviceId><controlURL>{self.control_url}</controlURL><eventSubURL>/evt/Conn</eventSubURL><SCPDURL>/WANConn.xml</SCPDURL></service></serviceList>"
 			"</device></deviceList></device></deviceList></device></root>"
 		)
 
@@ -197,11 +201,29 @@ class FakeRouterRequestHandler(http.server.BaseHTTPRequestHandler):
 
 	def do_GET(self):
 
+		router = self.server.router
+
 		if self.path != "/rootDesc.xml":
 			self.reply(404, "")
 			return
 
-		self.reply(200, self.server.router.description())
+		# A byte every half second, until the server stops waiting for it or the test ends
+		if router.slow:
+			data = router.description().encode()
+			self.send_response(200)
+			self.send_header("Content-Length", str(len(data)))
+			self.end_headers()
+			for byte in data:
+				if not router.running:
+					return
+				try:
+					self.wfile.write(bytes([byte]))
+				except OSError:
+					return
+				time.sleep(0.5)
+			return
+
+		self.reply(200, router.description())
 
 
 	def do_POST(self):
@@ -428,6 +450,34 @@ class UPnPFailureTest(UPnPTestCase):
 		self.server.request_stop()
 		self.assertEqual(self.server.wait(), 0)
 		self.assertIsNone(self.router.find("DeletePortMapping"))
+
+
+	def test_description_on_another_host(self):
+
+		# Any device on the network can answer discovery, and mustn't be able to make the server send requests to another address (eg. to programs on the host's computer)
+		self.start(location_host="localhost", constants={"SC4MP_UPNP_TIMEOUT": 1})
+
+		self.check_still_running()
+		self.assertEqual(self.router.requests, [])
+
+
+	def test_broken_control_url(self):
+
+		# An address in a description that can't be read mustn't end the UPnP thread, which would stop the server looking for the router again (every second here)
+		self.start(control_url="http://[", constants={"SC4MP_UPNP_LEASE": 2})
+
+		self.assertTrue(harness.wait_for(lambda: len(self.router.searches) >= 4), "The server didn't look for a router again.")
+		self.check_still_running()
+
+
+	def test_stops_while_router_answers_slowly(self):
+
+		# A device that answers discovery and then sends its description slowly mustn't keep the server from stopping (eg. to install an update)
+		self.start(slow=True, constants={"SC4MP_UPNP_TIMEOUT": 1})
+		time.sleep(1)	# so the server is reading the description
+
+		self.server.request_stop()
+		self.assertEqual(self.server.wait(), 0)
 
 
 class UPnPOffTest(UPnPTestCase):

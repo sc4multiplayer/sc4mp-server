@@ -4,6 +4,8 @@ import ctypes
 import hashlib
 import http.client
 import inspect
+import io
+import ipaddress
 import json
 import os
 import random
@@ -2168,7 +2170,13 @@ class UPnPManager(th.Thread):
 	def stop(self):
 		"""Removes the forwarding this server made, so the router doesn't keep forwarding the port to a server that isn't running."""
 
-		with self.lock:
+		# Waits a little if the port is being forwarded right now, so that forwarding is removed too
+		#  -> but not for long, since a device that answered discovery can keep that going as long as it likes, and the server has to stop (eg. to install an update)
+		#  -> a forwarding left behind ends by itself with its lease, on routers that accept one
+		if not self.lock.acquire(timeout=SC4MP_UPNP_TIMEOUT):
+			return
+
+		try:
 
 			if self.service is None:
 				return
@@ -2184,6 +2192,10 @@ class UPnPManager(th.Thread):
 				print(f"[WARNING] Couldn't remove the UPnP forwarding of port {SC4MP_PORT}: {e}.")
 
 			self.service = None
+
+		finally:
+
+			self.lock.release()
 
 
 	def forward(self):
@@ -2334,14 +2346,27 @@ class UPnPManager(th.Thread):
 					if name.strip().lower() == "location":
 						location = value.strip()
 
-				if location is None or location in locations or not self.is_router_url(location):
+				# Only from a device on this network, about a description on that same device
+				#  -> otherwise any device on the network could make the server send requests anywhere, eg. to programs on this computer or on the internet
+				#  -> unless discovery was sent to that one device rather than to the network (eg. the tests' fake router, on this computer)
+				answerer = ipaddress.ip_address(address[0])
+				on_network = answerer.is_private and not answerer.is_loopback
+				if not on_network and address[0] != SC4MP_UPNP_DISCOVERY_ADDRESS[0]:
+					continue
+
+				if location is None or location in locations or not self.is_router_url(location, address[0]):
 					continue
 				locations.add(location)
 
+				# A description with an address that isn't valid (eg. a control URL of "http://[", which `urljoin` can't read) is skipped like any other device that isn't a router
+				#  -> otherwise the error would end this thread, and the port would stop being forwarded
 				try:
 					services = self.get_services(location)
 				except ServerException as e:
 					reason = str(e)
+					continue
+				except ValueError:
+					reason = f"the router at {address[0]} gave an answer that isn't UPnP"
 					continue
 
 				if services:
@@ -2356,10 +2381,12 @@ class UPnPManager(th.Thread):
 		"""Returns the control URLs and types of the port forwarding services in a router's description."""
 
 		description = self.fetch(location)
+		router_address = urllib.parse.urlsplit(location).hostname
 
 		# Control URLs are relative to the description's address, or to the base address it gives (in older routers)
+		#  -> only one on the same device as the description, like the control URLs below, so the requests can't be sent anywhere else
 		base = description.findtext("URLBase", "").strip()
-		if not base:
+		if not self.is_router_url(base, router_address):
 			base = location
 
 		services = []
@@ -2373,7 +2400,7 @@ class UPnPManager(th.Thread):
 			if not re.fullmatch(r"urn:schemas-upnp-org:service:WAN(IP|PPP)Connection:[0-9]+", service_type):
 				continue
 
-			if not self.is_router_url(control_url):
+			if not self.is_router_url(control_url, router_address):
 				continue
 
 			services.append((control_url, service_type))
@@ -2453,20 +2480,32 @@ class UPnPManager(th.Thread):
 		#  -> it sends "SOAPAction" as it's written, like other UPnP programs, where `urllib` changes it to "Soapaction", which a router's simple web server may not understand
 		#  -> it never goes through a proxy (eg. one set in Windows' internet settings), which couldn't reach the router on this network
 		#  -> UPnP errors come with HTTP status 500, and are described in the body, which it reads like any other answer
+		deadline = time.time() + SC4MP_UPNP_TIMEOUT
 		connection = http.client.HTTPConnection(router.hostname, router.port, timeout=SC4MP_UPNP_TIMEOUT)
 		try:
 			connection.request(method, path, body, headers)
-			data = connection.getresponse().read(SC4MP_UPNP_MAX_RESPONSE + 1)
+
+			# The whole answer has to arrive in time, not just each piece of it, so it's read through `UPnPAnswerReader`
+			#  -> otherwise a device that answered discovery could send it a byte at a time, or send "100 Continue" over and over, and keep this thread busy as long as it likes
+			#  -> or keep the server from stopping, since it removes the forwarding as it stops
+			response = http.client.HTTPResponse(connection.sock, method=method)
+			response.fp = io.BufferedReader(UPnPAnswerReader(connection.sock, deadline))
+			response.begin()
+			data = response.read(SC4MP_UPNP_MAX_RESPONSE + 1)
+
 		except (OSError, http.client.HTTPException) as e:
 			raise ServerException(f"the router at {router.netloc} didn't answer") from e
+		except ValueError as e:
+			raise ServerException(invalid) from e	# an address it gave that can't be sent, eg. with letters that aren't ASCII
 		finally:
 			connection.close()
 
 		# Any device on the network can answer UPnP discovery, so the answer is checked before it's read
 		#  -> routers' answers are a few KB, so a much larger one isn't from a router
 		#  -> they never have a document type, whose entities can make a small document take gigabytes to read
+		#  -> they're never in an encoding with zero bytes (eg. UTF-16), which would hide a document type from this check but not from the XML reader
 		text = data.decode("utf-8", errors="replace")
-		if len(data) > SC4MP_UPNP_MAX_RESPONSE or "<!DOCTYPE" in text:
+		if len(data) > SC4MP_UPNP_MAX_RESPONSE or b"\x00" in data or "<!DOCTYPE" in text:
 			raise ServerException(invalid)
 
 		try:
@@ -2482,8 +2521,8 @@ class UPnPManager(th.Thread):
 
 
 	@staticmethod
-	def is_router_url(url):
-		"""Whether an address a device on the network gave can be the router's: plain HTTP, which is what routers use for UPnP."""
+	def is_router_url(url, router_address):
+		"""Whether an address a device on the network gave can be the router's: plain HTTP, which is what routers use for UPnP, on the device at `router_address` (the one that answered discovery)."""
 
 		try:
 			parts = urllib.parse.urlsplit(url)
@@ -2491,7 +2530,35 @@ class UPnPManager(th.Thread):
 		except ValueError:
 			return False
 
-		return parts.scheme == "http" and bool(parts.hostname)
+		return parts.scheme == "http" and parts.hostname == router_address
+
+
+class UPnPAnswerReader(io.RawIOBase):
+	"""Reads a router's answer to a UPnP request from its connection, for `http.client`, until a time limit for the whole answer rather than for each read."""
+
+
+	def __init__(self, sock, deadline):
+
+		super().__init__()
+
+		self.sock = sock
+		self.deadline = deadline	# when the whole answer has to have arrived by (from `time.time()`)
+
+
+	def readable(self):
+
+		return True
+
+
+	def readinto(self, buffer):
+
+		# Each read only waits for the time that's left
+		remaining = self.deadline - time.time()
+		if remaining <= 0:
+			raise socket.timeout("timed out")
+		self.sock.settimeout(remaining)
+
+		return self.sock.recv_into(buffer)
 
 
 class DatabaseManager(th.Thread, Database):
