@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
+import http.client
 import inspect
+import io
+import ipaddress
 import json
 import os
 import random
@@ -17,6 +20,8 @@ import sys
 import threading as th
 import time
 import traceback
+import urllib.parse
+import xml.etree.ElementTree as ElementTree
 import platform
 from argparse import ArgumentParser, Namespace
 from collections import deque
@@ -68,6 +73,10 @@ SC4MP_BUFFER_SIZE = 4096
 
 SC4MP_DELAY = .1
 SC4MP_FILESTREAM_TIMEOUT = 60	# seconds a launcher sending or receiving files can pause for (eg. while it writes a file), however low `connection_timeout` is
+SC4MP_UPNP_DISCOVERY_ADDRESS = ("239.255.255.250", 1900)	# where routers listen for UPnP discovery (the tests send it to a fake router instead)
+SC4MP_UPNP_TIMEOUT = 5	# seconds to wait for a router to answer UPnP discovery, and each UPnP request
+SC4MP_UPNP_LEASE = 3600	# seconds a router keeps the port forwarded unless it's renewed (every half of this), so a forwarding left by a server that was ended by force goes away by itself
+SC4MP_UPNP_MAX_RESPONSE = 100000	# bytes of a router's answer read at most (they're a few KB), since any device on the network can answer UPnP discovery
 
 SC4MP_CHAT_MAX_LENGTH = 500
 SC4MP_CHAT_NAME_MAX_LENGTH = 50	# characters of a mayor name shown in chat
@@ -81,7 +90,7 @@ SC4MP_CONFIG_DEFAULTS = [
 	("NETWORK", [
 		("host", "0.0.0.0"),
 		("port", 7240),
-		# ("upnp", False),	#TODO
+		("upnp", False),
 		# ("domain", None),	#TODO for servers hosted on a DDNS or other specific domain
 		("discoverable", True),
 		("domain", '')
@@ -154,6 +163,7 @@ sc4mp_request_threads = 0
 sc4mp_request_threads_lock = th.Lock()	# the count is changed by the accept loop and by each request thread
 
 sc4mp_system_tray_icon_manager = None
+sc4mp_upnp_manager = None
 sc4mp_last_save = None
 
 
@@ -950,47 +960,6 @@ def set_savegame_filename(savegameX, savegameY, savegameCityName, savegameMayorN
 		return f"{prefix} - {city_name} - {mayor_name}"[:252] + ".sc4"
 
 
-def open_upnp_port(port, protocol="TCP", description="Port Forwarding via UPnP"):
-
-	def get_gateway():
-
-		devices = upnpclient.discover()
-		
-		print([device for device in devices])
-
-		for device in devices:
-			print(device.services)
-			for service in device.services:
-				if "WANIPConnection" in service.service_type or "WANPPPConnection" in service.service_type:
-					return device
-		
-		raise ServerException("No UPnP-enabled gateway found.")
-
-	gateway = get_gateway()
-	address = socket.gethostbyname(socket.gethostname())
-
-	if address == "127.0.0.1":
-		raise ServerException("Unable to determine LAN IP address.")
-
-	for mapping in gateway.WANIPConnection.GetPortMapping():
-		if mapping['NewExternalPort'] == str(port) and mapping['NewProtocol'] == protocol:
-			print(f"Port {port} ({protocol}) is already mapped to {mapping['NewInternalClient']}.")
-			return
-
-	print(f"Opening port {port} ({protocol}) on \"{gateway.friendly_name}\"...")
-
-	gateway.AddPortMapping(
-            NewRemoteHost="",
-            NewExternalPort=port,
-            NewProtocol=protocol,
-            NewInternalPort=port,
-            NewInternalClient=address,
-            NewEnabled=1,
-            NewPortMappingDescription=description,
-            NewLeaseDuration=0,
-        )
-
-
 def guest_chat_enabled():
 	"""Whether players who join without the password (guests) can chat: only on public servers with a password and chat turned on."""
 
@@ -1046,7 +1015,7 @@ class Server(th.Thread):
 		self.prep_events()
 		self.prep_stop_requests()
 		self.prep_updates()
-		# self.prep_upnp()
+		self.prep_upnp()
 
 	
 	def run(self):
@@ -1165,6 +1134,10 @@ class Server(th.Thread):
 						thread.c.shutdown(socket.SHUT_RDWR)
 					except OSError:
 						pass
+
+			# So the router doesn't keep forwarding the port to a server that isn't running
+			if sc4mp_upnp_manager:
+				sc4mp_upnp_manager.stop()
 
 
 	def socket(self) -> ServerSocket:
@@ -1779,22 +1752,17 @@ class Server(th.Thread):
 
 	def prep_upnp(self):
 
-		if sc4mp_config['NETWORK']['upnp']:
+		if sc4mp_nostart:
+			return
 
-			print("Preparing UPnP port...")
+		if not sc4mp_config["NETWORK"]["upnp"]:
+			return
 
-			if not sc4mp_has_upnpclient:
-				raise ServerException("UPnP requires the `upnpclient` module. Install the module or disable UPnP in `serverconfig.ini`, then restart the server.")
+		report("Preparing UPnP...")
 
-			port = sc4mp_config['NETWORK']['port']
-
-			try:
-
-				open_upnp_port(port, "TCP", "Created by SimCity 4 Multiplayer Project Server.")
-
-			except Exception as e:
-
-				raise ServerException(f"An error occurred while opening a port with UPnP. Disable UPnP in `serverconfig.ini`, forward port {port} manually, then restart the server.\n\n{e}") from e
+		global sc4mp_upnp_manager
+		sc4mp_upnp_manager = UPnPManager()
+		sc4mp_upnp_manager.start()
 
 
 class MotdManager(th.Thread):
@@ -1871,6 +1839,10 @@ class StopRequestsManager(th.Thread):
 			time.sleep(SC4MP_DELAY)
 
 		save_databases()
+
+		# So the router doesn't keep forwarding the port to a server that isn't running
+		if sc4mp_upnp_manager:
+			sc4mp_upnp_manager.stop()
 
 		# Stop the system tray icon, so it doesn't stay in the tray after the process exits
 		if sc4mp_system_tray_icon_manager:
@@ -2145,12 +2117,448 @@ class UpdatesManager(th.Thread):
 
 		save_databases()
 
+		# So the router doesn't keep forwarding the port while the update installs
+		if sc4mp_upnp_manager:
+			sc4mp_upnp_manager.stop()
+
 		# Stop the system tray icon, so it doesn't stay in the tray after the process exits
 		if sc4mp_system_tray_icon_manager:
 			sc4mp_system_tray_icon_manager.icon.stop()
 
 		# The main thread is waiting for a connection, so end the process from here
 		os._exit(0)
+
+
+class UPnPManager(th.Thread):
+	"""Keeps the server's port forwarded to this computer on the router with UPnP while the server runs (the `upnp` setting), so players outside the network can join without the host forwarding it by hand."""
+
+
+	def __init__(self):
+
+		super().__init__(daemon=True)
+
+		self.lock = th.Lock()	# the port is forwarded on this thread, and the forwarding removed on the thread that stops the server
+		self.service = None	# the router's service (control URL and type) this server forwarded its port with, so the forwarding is removed from there when the server stops
+		self.forwarded = None	# whether the port was forwarded the last time (`None` before the first), so only changes are logged
+
+
+	def run(self):
+
+		try:
+
+			set_thread_name("UPnPThread", enumerate=False)
+
+			while not sc4mp_server_running and not sc4mp_server_stopped:
+				time.sleep(SC4MP_DELAY)
+
+			# Forward the port again every half lease
+			#  -> the router removes the forwarding when its lease ends
+			#  -> routers forget their forwardings when they restart
+			#  -> the router is looked for again each time, since it may have another address after it restarts
+			while True:
+				with self.lock:
+					if not sc4mp_server_running:
+						break
+					self.forward()
+				sleep_while_running(SC4MP_UPNP_LEASE / 2)
+
+		except Exception as e:
+
+			show_error(e, no_ui=True)
+
+
+	def stop(self):
+		"""Removes the forwarding this server made, so the router doesn't keep forwarding the port to a server that isn't running."""
+
+		# Waits a little if the port is being forwarded right now, so that forwarding is removed too
+		#  -> but not for long, since a device that answered discovery can keep that going as long as it likes, and the server has to stop (eg. to install an update)
+		#  -> a forwarding left behind ends by itself with its lease, on routers that accept one
+		if not self.lock.acquire(timeout=SC4MP_UPNP_TIMEOUT):
+			return
+
+		try:
+
+			if self.service is None:
+				return
+
+			try:
+				self.request(self.service, "DeletePortMapping", (
+					("NewRemoteHost", ""),
+					("NewExternalPort", SC4MP_PORT),
+					("NewProtocol", "TCP"),
+				))
+				report(f"Removed the UPnP forwarding of port {SC4MP_PORT}.")
+			except ServerException as e:
+				print(f"[WARNING] Couldn't remove the UPnP forwarding of port {SC4MP_PORT}: {e}.")
+
+			self.service = None
+
+		finally:
+
+			self.lock.release()
+
+
+	def forward(self):
+		"""Forwards the server's port to this computer. Logs whether that worked the first time, and then only when that changes."""
+
+		try:
+
+			service, lan_address = self.add_port_mapping()
+
+		except ServerException as e:
+
+			self.service = None
+
+			# Many routers don't have UPnP, or have it turned off, which is no reason to stop the server
+			if self.forwarded is not False:
+				print(f"[WARNING] Couldn't forward port {SC4MP_PORT} with UPnP: {e}. Forward TCP port {SC4MP_PORT} to this computer in your router's settings instead.")
+			self.forwarded = False
+
+			return
+
+		if not self.forwarded:
+
+			# The address players outside the network would use, which the host may need to tell them
+			try:
+				external_address = self.request(service, "GetExternalIPAddress").get("NewExternalIPAddress")
+			except ServerException:
+				external_address = None
+			if not external_address:
+				external_address = "unknown"
+
+			router = urllib.parse.urlsplit(service[0]).netloc
+			report(f"Forwarded port {SC4MP_PORT} to {lan_address} with UPnP (router {router}, internet address {external_address}).")
+
+		self.forwarded = True
+
+
+	def add_port_mapping(self):
+		"""Asks the router to forward the server's port to this computer. Returns the router's service that did, and this computer's address on the router's network."""
+
+		port = SC4MP_PORT
+		error = None
+
+		# A router can have several of these services, eg. one for each kind of internet connection, and only the one in use can forward ports
+		for service in self.find_services():
+
+			router = urllib.parse.urlsplit(service[0]).netloc
+			lan_address = self.get_lan_address(service[0])
+
+			arguments = [
+				("NewRemoteHost", ""),
+				("NewExternalPort", port),
+				("NewProtocol", "TCP"),
+				("NewInternalPort", port),
+				("NewInternalClient", lan_address),
+				("NewEnabled", 1),
+				("NewPortMappingDescription", "SC4MP Server"),
+			]
+
+			try:
+
+				# Some routers refuse a forwarding that ends after a while, and some refuse one that doesn't
+				try:
+					self.request(service, "AddPortMapping", arguments + [("NewLeaseDuration", SC4MP_UPNP_LEASE)])
+				except UPnPException:
+					self.request(service, "AddPortMapping", arguments + [("NewLeaseDuration", 0)])
+
+			except UPnPException as e:
+
+				# 718 is the error for a port that's already forwarded
+				if e.code != "718":
+					error = ServerException(f"the router at {router} refused it ({e})")
+					continue
+
+				# Say where it's forwarded to, so the host can find the forwarding in the router's settings
+				try:
+					forwarding = self.request(service, "GetSpecificPortMappingEntry", (
+						("NewRemoteHost", ""),
+						("NewExternalPort", port),
+						("NewProtocol", "TCP"),
+					))
+				except ServerException:
+					forwarding = {}
+
+				# Already forwarded to this computer, which some routers also refuse to forward the port again to (eg. when the forwarding is renewed)
+				#  -> `self.service` is left as it is, so the forwarding is only removed when the server stops if this server made it
+				#  -> otherwise it may be one the host made by hand in the router's settings
+				if forwarding.get("NewInternalClient") == lan_address and forwarding.get("NewInternalPort") == str(port):
+					return service, lan_address
+
+				raise ServerException(f"the router at {router} already forwards it to {forwarding.get('NewInternalClient', 'another computer')}") from e
+
+			self.service = service
+
+			return service, lan_address
+
+		raise error
+
+
+	def find_services(self):
+		"""Looks for the router with UPnP discovery. Returns the control URLs and types of its port forwarding services."""
+
+		with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+
+			# Ask on the network adapter that leads to the internet, which is where the router is
+			#  -> otherwise Windows may ask on another adapter, eg. a VPN's like Radmin VPN's, where no router hears it
+			#  -> connecting a UDP socket to an internet address only picks the adapter, and sends nothing
+			#  -> miniupnpc picks the adapter the same way on Windows
+			try:
+				with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
+					route.connect(("223.255.255.255", 1900))
+					s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(route.getsockname()[0]))
+			except OSError:
+				pass	# no route to the internet, so the system picks the adapter
+
+			# Routers with UPnP answer with the address of their description (version 2 routers should also answer for version 1, but not all do)
+			try:
+				for device_type in ("urn:schemas-upnp-org:device:InternetGatewayDevice:1", "urn:schemas-upnp-org:device:InternetGatewayDevice:2"):
+					s.sendto((
+						"M-SEARCH * HTTP/1.1\r\n"
+						f"HOST: {SC4MP_UPNP_DISCOVERY_ADDRESS[0]}:{SC4MP_UPNP_DISCOVERY_ADDRESS[1]}\r\n"
+						"MAN: \"ssdp:discover\"\r\n"
+						"MX: 2\r\n"
+						f"ST: {device_type}\r\n"
+						"\r\n"
+					).encode(), SC4MP_UPNP_DISCOVERY_ADDRESS)
+			except OSError as e:
+				raise ServerException(f"couldn't look for a router ({e.strerror})") from e
+
+			reason = "no router answered (it may not have UPnP, or have it turned off)"
+			locations = set()
+
+			deadline = time.time() + SC4MP_UPNP_TIMEOUT
+			while True:
+
+				remaining = deadline - time.time()
+				if remaining <= 0:
+					break
+
+				s.settimeout(remaining)
+				try:
+					answer, address = s.recvfrom(SC4MP_BUFFER_SIZE)
+				except OSError:
+					break	# timed out
+
+				location = None
+				for line in answer.decode("latin-1").splitlines():
+					name, _, value = line.partition(":")
+					if name.strip().lower() == "location":
+						location = value.strip()
+
+				# Only from a device on this network, about a description on that same device
+				#  -> otherwise any device on the network could make the server send requests anywhere, eg. to programs on this computer or on the internet
+				#  -> unless discovery was sent to that one device rather than to the network (eg. the tests' fake router, on this computer)
+				answerer = ipaddress.ip_address(address[0])
+				on_network = answerer.is_private and not answerer.is_loopback
+				if not on_network and address[0] != SC4MP_UPNP_DISCOVERY_ADDRESS[0]:
+					continue
+
+				if location is None or location in locations or not self.is_router_url(location, address[0]):
+					continue
+				locations.add(location)
+
+				# A description with an address that isn't valid (eg. a control URL of "http://[", which `urljoin` can't read) is skipped like any other device that isn't a router
+				#  -> otherwise the error would end this thread, and the port would stop being forwarded
+				try:
+					services = self.get_services(location)
+				except ServerException as e:
+					reason = str(e)
+					continue
+				except ValueError:
+					reason = f"the router at {address[0]} gave an answer that isn't UPnP"
+					continue
+
+				if services:
+					return services
+
+				reason = f"the device at {address[0]} that answered can't forward ports"
+
+		raise ServerException(reason)
+
+
+	def get_services(self, location):
+		"""Returns the control URLs and types of the port forwarding services in a router's description."""
+
+		description = self.fetch(location)
+		router_address = urllib.parse.urlsplit(location).hostname
+
+		# Control URLs are relative to the description's address, or to the base address it gives (in older routers)
+		#  -> only one on the same device as the description, like the control URLs below, so the requests can't be sent anywhere else
+		base = description.findtext("URLBase", "").strip()
+		if not self.is_router_url(base, router_address):
+			base = location
+
+		services = []
+
+		for service in description.iter("service"):
+
+			service_type = service.findtext("serviceType", "").strip()
+			control_url = urllib.parse.urljoin(base, service.findtext("controlURL", "").strip())
+
+			# `WANIPConnection` forwards ports, and so does `WANPPPConnection` in DSL routers (the type also goes into the requests sent to the service, so it's checked in full)
+			if not re.fullmatch(r"urn:schemas-upnp-org:service:WAN(IP|PPP)Connection:[0-9]+", service_type):
+				continue
+
+			if not self.is_router_url(control_url, router_address):
+				continue
+
+			services.append((control_url, service_type))
+
+		return services
+
+
+	def get_lan_address(self, url):
+		"""Returns this computer's address on the network of the router at `url`."""
+
+		router = urllib.parse.urlsplit(url)
+		router_port = router.port
+		if router_port is None:
+			router_port = 80
+
+		# The address that a connection to the router comes from
+		#  -> `gethostbyname(gethostname())` often gives another network adapter's address, eg. a VPN's or a virtual machine's, or 127.0.0.1
+		#  -> connecting a UDP socket only picks the adapter, and sends nothing
+		#  -> from the `host` setting's address, so a server that only listens on one address is forwarded to that one
+		try:
+			with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+				s.bind((SC4MP_HOST, 0))
+				s.connect((router.hostname, router_port))
+				return s.getsockname()[0]
+		except OSError as e:
+			raise ServerException(f"the router at {router.netloc} can't be reached from {SC4MP_HOST} ({e.strerror})") from e
+
+
+	def request(self, service, action, arguments=()):
+		"""Sends a UPnP action to one of the router's port forwarding services, and returns the values it answered with, by name."""
+
+		control_url, service_type = service
+
+		body = (
+			"<?xml version=\"1.0\"?>"
+			"<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">"
+			f"<s:Body><u:{action} xmlns:u=\"{service_type}\">"
+		)
+		for name, value in arguments:
+			body += f"<{name}>{value}</{name}>"
+		body += f"</u:{action}></s:Body></s:Envelope>"
+
+		answer = self.fetch(control_url, body.encode(), {
+			"Content-Type": "text/xml; charset=\"utf-8\"",
+			"SOAPAction": f"\"{service_type}#{action}\"",
+		})
+
+		error_code = answer.findtext(".//errorCode")
+		if error_code is not None:
+			raise UPnPException(error_code.strip(), answer.findtext(".//errorDescription", "").strip())
+
+		values = answer.find(f".//{action}Response")
+		if values is None:
+			raise ServerException(f"the router at {urllib.parse.urlsplit(control_url).netloc} gave an answer that isn't UPnP")
+
+		return {value.tag: "".join(value.itertext()).strip() for value in values}
+
+
+	def fetch(self, url, body=None, headers=None):
+		"""Sends an HTTP request to the router (a POST with `body`, otherwise a GET), and returns its answer, which is XML, with the namespaces taken out of the names of its elements."""
+
+		router = urllib.parse.urlsplit(url)
+		invalid = f"the router at {router.netloc} gave an answer that isn't UPnP"
+
+		method = "GET"
+		if body is not None:
+			method = "POST"
+
+		path = urllib.parse.urlunsplit(("", "", router.path, router.query, ""))
+		if not path:
+			path = "/"
+
+		if headers is None:
+			headers = {}
+
+		# With `http.client` rather than `urllib`
+		#  -> it sends "SOAPAction" as it's written, like other UPnP programs, where `urllib` changes it to "Soapaction", which a router's simple web server may not understand
+		#  -> it never goes through a proxy (eg. one set in Windows' internet settings), which couldn't reach the router on this network
+		#  -> UPnP errors come with HTTP status 500, and are described in the body, which it reads like any other answer
+		deadline = time.time() + SC4MP_UPNP_TIMEOUT
+		connection = http.client.HTTPConnection(router.hostname, router.port, timeout=SC4MP_UPNP_TIMEOUT)
+		try:
+			connection.request(method, path, body, headers)
+
+			# The whole answer has to arrive in time, not just each piece of it, so it's read through `UPnPAnswerReader`
+			#  -> otherwise a device that answered discovery could send it a byte at a time, or send "100 Continue" over and over, and keep this thread busy as long as it likes
+			#  -> or keep the server from stopping, since it removes the forwarding as it stops
+			response = http.client.HTTPResponse(connection.sock, method=method)
+			response.fp = io.BufferedReader(UPnPAnswerReader(connection.sock, deadline))
+			response.begin()
+			data = response.read(SC4MP_UPNP_MAX_RESPONSE + 1)
+
+		except (OSError, http.client.HTTPException) as e:
+			raise ServerException(f"the router at {router.netloc} didn't answer") from e
+		except ValueError as e:
+			raise ServerException(invalid) from e	# an address it gave that can't be sent, eg. with letters that aren't ASCII
+		finally:
+			connection.close()
+
+		# Any device on the network can answer UPnP discovery, so the answer is checked before it's read
+		#  -> routers' answers are a few KB, so a much larger one isn't from a router
+		#  -> they never have a document type, whose entities can make a small document take gigabytes to read
+		#  -> they're never in an encoding with zero bytes (eg. UTF-16), which would hide a document type from this check but not from the XML reader
+		text = data.decode("utf-8", errors="replace")
+		if len(data) > SC4MP_UPNP_MAX_RESPONSE or b"\x00" in data or "<!DOCTYPE" in text:
+			raise ServerException(invalid)
+
+		try:
+			root = ElementTree.fromstring(text)
+		except ElementTree.ParseError as e:
+			raise ServerException(invalid) from e
+
+		# The names start with their namespace (eg. "{urn:schemas-upnp-org:device-1-0}service"), which routers don't all get right
+		for element in root.iter():
+			element.tag = element.tag.rpartition("}")[2]
+
+		return root
+
+
+	@staticmethod
+	def is_router_url(url, router_address):
+		"""Whether an address a device on the network gave can be the router's: plain HTTP, which is what routers use for UPnP, on the device at `router_address` (the one that answered discovery)."""
+
+		try:
+			parts = urllib.parse.urlsplit(url)
+			parts.port	# an error if it isn't a port number
+		except ValueError:
+			return False
+
+		return parts.scheme == "http" and parts.hostname == router_address
+
+
+class UPnPAnswerReader(io.RawIOBase):
+	"""Reads a router's answer to a UPnP request from its connection, for `http.client`, until a time limit for the whole answer rather than for each read."""
+
+
+	def __init__(self, sock, deadline):
+
+		super().__init__()
+
+		self.sock = sock
+		self.deadline = deadline	# when the whole answer has to have arrived by (from `time.time()`)
+
+
+	def readable(self):
+
+		return True
+
+
+	def readinto(self, buffer):
+
+		# Each read only waits for the time that's left
+		remaining = self.deadline - time.time()
+		if remaining <= 0:
+			raise socket.timeout("timed out")
+		self.sock.settimeout(remaining)
+
+		return self.sock.recv_into(buffer)
 
 
 class DatabaseManager(th.Thread, Database):
@@ -4590,6 +4998,21 @@ class ServerException(Exception):
 	def __str__(self):
 		
 		return self.message
+
+
+class UPnPException(ServerException):
+	"""An error a router answered a UPnP request with, eg. 718 when the port is already forwarded."""
+
+
+	def __init__(self, code, description):
+
+		message = f"error {code}"
+		if description:
+			message += f": {description}"
+
+		super().__init__(message)
+
+		self.code = code
 
 
 # Logger
