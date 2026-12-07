@@ -259,7 +259,7 @@ class DateSubfileHashesTest(harness.ServerTestCase):
 			# The tile as an older server left it: hashes that don't match its savegames, and its backups never hashed
 			data = json.loads(database_path.read_text(encoding="utf-8"))
 			data[f"{x}_{y}"]["date_subfile_hashes"] = ["0" * 32]
-			data[f"{x}_{y}"].pop("backup_dates_hashed", None)
+			data[f"{x}_{y}"].pop("backup_date_subfile_hashes_added", None)
 			database_path.write_text(json.dumps(data), encoding="utf-8")
 
 		self.server.restart(while_stopped=make_older_server_files)

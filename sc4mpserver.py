@@ -1605,7 +1605,7 @@ class Server(th.Thread):
 				#  -> A backup that can't be read is skipped, since it only adds to the check, and the server must still start
 				#  -> Temporary: only servers upgrading from a version without it (or restoring a server backup made by one) have the old hashes,
 				#     so it can be removed once those upgrades are rare
-				if not entry.get("backup_dates_hashed", False):
+				if not entry.get("backup_date_subfile_hashes_added", False):
 					backup_directory = os.path.join(region_directory, "_Backups", coords)
 					backup_filenames = []
 					if os.path.isdir(backup_directory):
@@ -1623,7 +1623,7 @@ class Server(th.Thread):
 						date_subfile_hashes = entry.setdefault("date_subfile_hashes", [])
 						if backup_date_subfile_hash not in date_subfile_hashes:
 							date_subfile_hashes.append(backup_date_subfile_hash)
-					entry["backup_dates_hashed"] = True
+					entry["backup_date_subfile_hashes_added"] = True
 
 				# Set entry values
 				set_savegame_data(entry, savegame)
