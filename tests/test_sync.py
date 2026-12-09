@@ -634,10 +634,14 @@ class BackupOrderTest(unittest.TestCase):
 	def test_numbered_names_sort_in_order(self):
 
 		# Backups written in the same second, as on a file system that keeps modified times in seconds
-		for _ in range(12):
-			path = self.manager.get_backup_filename(str(self.directory))
-			Path(path).write_bytes(b"")
-			os.utime(path, (1_000_000, 1_000_000))
+		#  -> the server's clock is held still while they're made, or a new second could start partway through and start the numbers again
+		now = self.sc4mpserver.datetime.now()
+		with unittest.mock.patch.object(self.sc4mpserver, "datetime") as fake_datetime:
+			fake_datetime.now.return_value = now
+			for _ in range(12):
+				path = self.manager.get_backup_filename(str(self.directory))
+				Path(path).write_bytes(b"")
+				os.utime(path, (1_000_000, 1_000_000))
 		names = sorted(path.name for path in self.directory.iterdir())
 		self.assertEqual(self.manager.get_backup_filenames(str(self.directory)), names)
 		self.assertEqual(len(names), 12)
