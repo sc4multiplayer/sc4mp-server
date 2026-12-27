@@ -3161,7 +3161,11 @@ class FileTablesManager(th.Thread):
 		# Loop through all file tables (iterate over a copy since regions exports add and remove them)
 		for rootpath, filetable in list(self.filetables.items()):
 			
-			mtimes = self.mtimes.get(rootpath, {})
+			# Skip file tables erased since the copy was made (eg. an old regions export)
+			#  -> without their modified times, every file would look changed and be hashed again for nothing
+			mtimes = self.mtimes.get(rootpath)
+			if mtimes is None:
+				continue
 
 			# Loop through file table and check for missing files and files which have changed (iterate over a copy since entries are removed)
 			#  -> a file can be replaced by a different one of the same size, so its modified time is checked too
