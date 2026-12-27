@@ -45,5 +45,31 @@ class FilesTest(harness.ServerTestCase):
 		self.check_files("regions", expected_files)
 
 
+class FileTableUpdatesTest(harness.ServerTestCase):
+
+	server_config = {
+		"PERFORMANCE": {
+			"filetable_update_interval": 1,	# so the test doesn't wait ten minutes for the file table to be updated
+		},
+	}
+
+
+	def test_plugin_changed_without_changing_size(self):
+		"""Guards against a plugin replaced by one of the same size keeping its old md5, so launchers retry downloading it forever."""
+
+		plugins_path = self.server.path / "Plugins"
+		path = next(path for path in sorted(plugins_path.rglob("*")) if path.is_file() and path.stat().st_size > 0)
+		data = bytearray(path.read_bytes())
+		data[-1] ^= 0xFF
+		path.write_bytes(bytes(data))
+		expected_files = harness.files_on_disk(plugins_path)
+
+		def file_table_updated():
+			with self.server.connect() as s:
+				return {tuple(entry) for entry in s.file_table("plugins")} == expected_files
+
+		self.assertTrue(harness.wait_for(file_table_updated, timeout=10), "The file table still has the old md5 of the changed plugin.")
+
+
 if __name__ == "__main__":
 	unittest.main()
