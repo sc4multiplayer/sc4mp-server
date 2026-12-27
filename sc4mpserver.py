@@ -3126,6 +3126,7 @@ class FileTablesManager(th.Thread):
 
 		self.filetables = {}
 		self.checksums = {}	# the md5 of each file by its path, size and modified time, from the last file table of each folder (eg. Regions)
+		self.mtimes = {}	# the modified time of each file in each file table, by its path
 
 
 	def run(self):
@@ -3160,14 +3161,20 @@ class FileTablesManager(th.Thread):
 		# Loop through all file tables (iterate over a copy since regions exports add and remove them)
 		for rootpath, filetable in list(self.filetables.items()):
 			
-			# Loop through file table and check for missing files and files which have changed size (iterate over a copy since entries are removed)
+			mtimes = self.mtimes.get(rootpath, {})
+
+			# Loop through file table and check for missing files and files which have changed (iterate over a copy since entries are removed)
+			#  -> a file can be replaced by a different one of the same size, so its modified time is checked too
+			#  -> otherwise it keeps its old md5, and launchers retry downloading it forever since it never matches
 			for entry in list(filetable):
 				checksum, size, relpath = entry
 				fullpath = os.path.join(rootpath, relpath)
 				if not os.path.exists(fullpath):
 					filetable.remove(entry)
 					print(f"Removed deleted file \"{fullpath}\" from file table.")
-				elif os.path.getsize(fullpath) != size:
+					continue
+				stat = os.stat(fullpath)
+				if stat.st_size != size or stat.st_mtime_ns != mtimes.get(relpath):
 					filetable.remove(entry)
 					print(f"Removed old file \"{fullpath}\" from file table.")
 
@@ -3182,6 +3189,7 @@ class FileTablesManager(th.Thread):
 			for fullpath in fullpaths:
 				relpath = Path(os.path.relpath(fullpath, rootpath)).as_posix()
 				if not relpath in relpaths:
+					mtimes[relpath] = os.stat(fullpath).st_mtime_ns
 					filetable.append((md5(fullpath), os.path.getsize(fullpath), relpath))
 					print(f"Added new file \"{fullpath}\" to file table.")
 				
@@ -3199,6 +3207,7 @@ class FileTablesManager(th.Thread):
 		kind = os.path.basename(rootpath).split("-")[0]
 		old_checksums = self.checksums.get(kind, {})
 		checksums = {}
+		mtimes = {}
 		filetable = []
 		for fullpath in fullpaths:
 			relpath = Path(os.path.relpath(fullpath, rootpath)).as_posix()
@@ -3208,8 +3217,10 @@ class FileTablesManager(th.Thread):
 			if checksum is None:
 				checksum = md5(fullpath)
 			checksums[key] = checksum
+			mtimes[relpath] = stat.st_mtime_ns
 			filetable.append((checksum, stat.st_size, relpath))
 		self.checksums[kind] = checksums
+		self.mtimes[rootpath] = mtimes	# set before the file table, so `update()` never sees the file table without them
 		self.filetables[rootpath] = filetable
 
 		print("- done.")
@@ -3220,6 +3231,7 @@ class FileTablesManager(th.Thread):
 		print(f"Erasing file table for \"{rootpath}\"...")
 
 		self.filetables.pop(rootpath)
+		self.mtimes.pop(rootpath, None)
 
 		print("- done.")
 
