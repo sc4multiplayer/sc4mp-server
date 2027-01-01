@@ -275,7 +275,7 @@ Retrieves the current server time.
 ---
 
 ### COMMAND_LOADING_BACKGROUND (`LdgBkg`)
-Retrieves the loading background image data.
+Retrieves the loading background image data: `background.png` in the server's folder or, if there isn't one, `background.jpg`.
 
 **Response:**
 ```json
