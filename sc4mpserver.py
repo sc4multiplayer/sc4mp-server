@@ -3825,15 +3825,23 @@ class RequestHandler(BaseRequestHandler):
 
 	def res_loading_background(self):
 
-		background_image_filename = \
-			os.path.join(sc4mp_server_path, "background.png")
+		# A JPEG is allowed too, since a full-screen picture is several times smaller as a JPEG
+		#  -> the background is sent while the player is syncing, often over the host's home upload
+		#  -> the launcher opens it by its content, so it doesn't need to know which kind it gets
+		for filename in ["background.png", "background.jpg"]:
 
-		if os.path.exists(background_image_filename):
+			background_image_filename = \
+				os.path.join(sc4mp_server_path, filename)
+
+			if not os.path.exists(background_image_filename):
+				continue
+
 			data = open(background_image_filename, "rb").read()
 			self.respond(size=len(data))
 			self.c.sendall(data)
-		else:
-			self.error("Server has no loading background.")
+			return
+
+		self.error("Server has no loading background.")
 
 
 	def res_subscribe(self):

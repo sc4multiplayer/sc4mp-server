@@ -45,5 +45,22 @@ class FilesTest(harness.ServerTestCase):
 		self.check_files("regions", expected_files)
 
 
+class BackgroundTest(harness.ServerTestCase):
+
+
+	def test_jpeg_background(self):
+		"""Guards against a host's `background.jpg` not being sent, or being sent instead of their `background.png`."""
+
+		(self.server.path / "background.jpg").write_bytes(b"jpeg data")
+
+		with self.server.connect() as s:
+			self.assertEqual(s.loading_background(), b"jpeg data")
+
+		(self.server.path / "background.png").write_bytes(b"png data")
+
+		with self.server.connect() as s:
+			self.assertEqual(s.loading_background(), b"png data")
+
+
 if __name__ == "__main__":
 	unittest.main()
